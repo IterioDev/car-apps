@@ -89,7 +89,8 @@ That link is gone: remove that source, then add `IterioDev/car-apps` as above. I
 > [!NOTE]
 > **Car-tested** (G82): the shortcuts (tap, hold to save), seat heating / ventilation and steering wheel heating in
 > the bar's own spots (0.3.1), M1 -> SPORT and back to ROAD as the car reports M setups (0.3.2, only M1 / M2 since
-> 0.3.3), the ambient light flash with its default colours (0.3.4). Not car-tested yet: the level segments, the shift
+> 0.3.3), the ambient light flash with its default colours (0.3.4), 0.7.9's M1 / M2 logic (following the car's M
+> Mode, M1 and M2 told apart). Not car-tested yet: the level segments, the shift
 > lights, TRACK, *Start in M SPORT* (0.3.3), other flash colours, the app's picker and settings pages, and 0.3.7's
 > fixes (seat heating in the AUTO program, ventilation shown only once seen, M setups ending with the car switched
 > off, no shift lights on M cars), 0.3.8 (the HMI's own shortcut icons), 0.3.9 (the strip 15 s after a start, a
@@ -116,8 +117,12 @@ not over the black start screen or the M start animation, and from then on alway
   or the seat buttons alike. The colours are picked in the app by their number in the car's ambient light menu
   (default 3 and 9: Coral and Azure). Cars with the 12-colour ambient light (G8x); nothing while it is off.
 - **M1 / M2** (M cars): switching an M setup on also switches the M Mode (cluster and head-up display, as the M Mode
-  button), switching it off goes back; which mode for M1, M2 and off is set in the app. Only M1 / M2 switch it: a
-  mode picked with the M Mode button stays. Switching the car off ends an M setup (the next press enters it again).
+  button), switching it off goes to the off mode (default ROAD); which mode for M1, M2 and off is set in the app. The
+  tool follows the car's M Mode all the time (0.7.9), also when you change it with the M Mode button: if the car is in
+  the wanted mode already, nothing is sent (SPORT by hand, then M1 set to SPORT: it stays SPORT), and if the car
+  didn't take the change it is sent once more. Only M1 / M2 switch it: a mode picked with the M Mode button stays until
+  the next M1 / M2 change. On cars that tell M1 from M2 (from 0.7.9 also the G82 and similar) the app shows a row for
+  each. Switching the car off ends an M setup (the next press enters it again).
 - **Start in M SPORT** (M cars, off unless set in the app): after a start, once the cluster is up (it reports its
   view; the head unit wakes before it), the M Mode goes to SPORT if the cluster shows its standard view.
 - **Shift lights** on the instrument cluster, for cars without their own (not M cars: those show theirs, so the

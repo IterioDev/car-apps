@@ -14,7 +14,9 @@
  *   a right-hand drive car (the setting side 'right', set in the app; default 'left', user 2026-11-08): the driver's
  *     seat buttons in the right-hand spots, the passenger's in the left-hand ones, the wheel at the far right
  *   M1 / M2 on the steering wheel (M cars): an M setup switched on also switches the M Mode (cluster, HUD, as the M
- *     Mode panel's button: `hmictl mmode sport`), switched off back; which mode for each: the settings
+ *     Mode panel's button: `hmictl mmode sport`), switched off to the settings' off mode (ROAD); which mode for each: the
+ *     settings. The car's M Mode is followed all the time (also when the driver changes it by hand): on an M1 / M2
+ *     change nothing is sent when the car is in that mode already; a change by hand stays until the next M1 / M2 change
  * The Overlays app (iteriodev_overlays) is its control panel: a JSON-lines socket (CTL) with the settings, the slots,
  * what the car has and the screens a slot can open; every change is pushed to it.
  * A slot is a graphical context. An OAP app's screens sit at its installed rhmiData/application.json appletId
@@ -90,8 +92,15 @@ const SETTINGS = { shortcuts: true, seats: true, wheel: true, ambient: true, amb
     show: BUTTON_KEYS.reduce((o, k) => { o[k] = 'auto'; return o; }, {}),
     mmode: { on: true, m1: 'sport', m2: 'sport', off: 'road', boot: false, car: 'auto' }, shift: shift.DEFAULTS };
 // MDrive 0xB51F, the active M setup: statusMConfigurationMDrive 0x8018 byte 0 (Hmi8's ...SP21: 0 none, 1 M1, 2 M2,
-// 3 unset) or, older, statusMDriveTwo 0x8001 byte 0 (...SP18: statusMDrive2 0 off, 1 on); SP21 wins once seen
-const MDRIVE = 0xb51f, MDRIVE_SUB = `sub 0xb51f 1 1 1 0x8018 0x8001 0x${shift.DME.ev.toString(16)}`;
+// 3 unset); on SP18 cars (G82, mgu-m4 2026-11-29) controlDisplayMSystems 0x8007 byte 5, the M1 / M2 panel the car shows:
+// 5 M1_AKTIV, 6 M1_NICHT_AKTIV, 7 M2_AKTIV, 8 M2_NICHT_AKTIV (then 0, no panel) - an explicit on / off per button; last
+// resort statusMDriveTwo 0x8001 (a pulse per M button action, toggled). The M Mode now: 0x8007 byte 1
+// controlDisplayDrivingMode 1-2 FAHRMODUS_1 (ROAD), 3-4 _2 (SPORT), 5-6 _3 (TRACK) (default / individual) and
+// statusMDriveThree 0x8005 byte 1 (1 ROAD, 2 SPORT, 3 TRACK); both come at the subscription and at every change, by the
+// M Mode button too (no 0x8001 frame then)
+const MDRIVE = 0xb51f, MDRIVE_SUB = `sub 0xb51f 1 1 1 0x8018 0x8007 0x8005 0x8001 0x${shift.DME.ev.toString(16)}`;
+const CID_SETUP = { 5: 1, 6: 0, 7: 2, 8: 0 };
+const SETTLE_MS = 300, VERIFY_MS = 1500;             // M events settle (M1 -> M2: off + on), then the car must follow
 // Vehicle2 0xB519 statusDisplayKombi 0x807C (getter 124): the cluster's view, 1 standard, 2 M view, 3 M view plus,
 // 15 not filled in (mgu-m4 2026-11-03: 02 in SPORT, the getter answers)
 const VEHICLE2 = 0xb519, KOMBI_EV = 0x807c, KOMBI_SUB = 'sub 0xb519 1 1 1 0x807c';
@@ -101,7 +110,7 @@ const VEHICLE2 = 0xb519, KOMBI_EV = 0x807c, KOMBI_SUB = 'sub 0xb519 1 1 1 0x807c
 // and the head unit asleep (STR: the process stood still WAKE_MS or longer)
 const VCOND = 0x1531, VCOND_EV = 0x8002, VCOND_SUB = 'sub 0x1531 1 1 2 0x8002', WAKE_MS = 60000;
 const carOff = (hex) => [1, 2, 3, 5].indexOf(parseInt((hex || '').slice(10, 12), 16)) >= 0;
-const mReset = (m) => { m.sp18 = 0; m.setup = 0; };
+const mReset = (m) => { m.sp18 = 0; m.setup = 0; m.applied = 0; m.mode = null; };   // the car starts again in its own M Mode
 // the ambient light flash when a seat or the wheel heating goes on: ComfortFunctionIuK 0xB512, the 12-colour ambient
 // light (G8x): status getter 3 / setter 26, 10 bytes {hue u16, colour 1-12, layer 1-3, brightness, mode (1 on),
 // dynamic x2}; 0fff / ff / 03 = no change. The colour byte is the 0-based place in the HMI's list (sqltext.db: Ivory,
@@ -243,7 +252,7 @@ function loadData(file) {
     const vents = {};                                  // legacy cars: seats whose ventilation was seen on (seats.js)
     seats.SEATS.forEach((s) => { if (j.vents && j.vents[s] === true) vents[s] = true; });
     return { slots: good ? j.slots.map(cleanSlot) : defaults(), layout: j.layout, learned: lr, settings: migrate(mergeSettings(SETTINGS, j.settings), j.settings),
-        mcar: j.mcar === true, vents };
+        mcar: j.mcar === true, msplit: j.msplit === true, vents };
 }
 /* 0.3.5 and older had one switch for all seat buttons and one for the wheel; the per-button choice replaces them (the
  * app shows only that): a switch that was off turns its buttons 'off' */
@@ -266,16 +275,83 @@ function saveData(file, data) {
  * toggles (at a start no M setup is active); AUS frames and repeats within PULSE_MS are ignored. Only frames with
  * byte 1 controlDisplayMDrive2 = 1 (M1_M2_TASTE_AKTIV) come from the M buttons: the car also sends EIN frames with 0
  * there and the normal settings by itself (5 in 13 min on mgu-m4, 2026-11-03), which must not toggle. A direct
- * M1 -> M2 switch would read as leaving (not seen on the car yet). */
+ * M1 -> M2 switch would read as leaving (not seen on the car yet). The toggle is only the last resort: once the car
+ * showed an M1 / M2 panel (0x8007 byte 5) the panel decides, it says on or off (mgu-m4 2026-11-29: the panel frame
+ * comes ~10 ms before the 0x8001 one). */
 const PULSE_MS = 1000;
 function mSetupOf(m, ev, hex, now) {
     const v = parseInt((hex || '').slice(0, 2), 16);
     if (ev === 0x8018 && v <= 2) { m.sp21 = true; return v; }
-    if (ev !== 0x8001 || m.sp21 || v !== 1 || parseInt(hex.slice(2, 4), 16) !== 1) return null;
+    if (ev === 0x8007 && !m.sp21) {
+        const code = parseInt((hex || '').slice(10, 12), 16), c = CID_SETUP[code];
+        if (c === undefined) return null;
+        m.cid = true;
+        // "M1 not active" ends M1 only: with M2 on (an M1 -> M2 switch, a refused M1 press) it changes nothing
+        return c === 0 && m.setup !== (code === 6 ? 1 : 2) ? null : c;
+    }
+    if (ev !== 0x8001 || m.sp21 || m.cid || v !== 1 || parseInt(hex.slice(2, 4), 16) !== 1) return null;
     if (now - (m.pulseAt || -Infinity) < PULSE_MS) return null;
     m.pulseAt = now;
     m.sp18 = m.sp18 ? 0 : 1;
     return m.sp18;
+}
+/* an MDrive notification -> the car's M Mode now ('road' / 'sport' / 'track'), or null: not about it / not filled in */
+function mModeOf(ev, hex) {
+    const b = parseInt((hex || '').slice(2, 4), 16);
+    if (ev === 0x8007) return b >= 1 && b <= 6 ? MODES[(b - 1) >> 1] : null;
+    if (ev === 0x8005) return b >= 1 && b <= 3 ? MODES[b - 1] : null;
+    return null;
+}
+/* the M Mode an M setup asks for (0 none -> the off one); M2's own row only on cars that tell M1 from M2 (split) -
+ * the app shows one "M1 / M2 on" row (m1) otherwise */
+const mTarget = (setup, mm, split) => (setup === 0 ? mm.off : setup === 2 && split ? mm.m2 : mm.m1);
+/* the M setup -> M Mode logic. main() feeds it the MDrive notifications, --test drives it with fake timers. io: send(mode)
+ * -> Promise (hmictl mmode; the car never answers it), log, mmode() the settings' mmode, active() (on and an M car),
+ * split() (M1 told from M2), found(sp21, cid) (an M setup seen), set / clear (timers).
+ * A setup change settles SETTLE_MS (M1 -> M2 may come as two panels), then its mode is sent unless the car is in it
+ * already or the setup ended where it was; VERIFY_MS after the command went out, no M Mode notification at all since
+ * (the car didn't take it, nobody changed it by hand): once more. TRACK not again (the car refuses it on the move, with
+ * its own message), nor when the car's M Mode isn't known (some cars may not report it: sent as before 0.7.8) */
+function mController(io) {
+    const m = { sp21: false, cid: false, setup: 0, applied: 0, mode: null, timer: null, seq: 0, modeSeq: 0 };
+    function apply(n) {
+        if (!io.active()) return;
+        const want = mTarget(m.setup, io.mmode(), io.split()), from = m.mode, seq = m.seq, ms = m.modeSeq;
+        if (from === want) { io.log(`M setup ${m.setup}: already ${want}, nothing sent`); return; }
+        io.send(want).then((r) => {
+            io.log(`M setup ${m.setup}: ${from || 'M Mode not known'} -> mmode ${want}${n > 1 ? ' (again)' : ''}: ${r}`);
+            if (n === 1 && from && want !== 'track' && seq === m.seq) {
+                m.timer = io.set(() => { if (seq === m.seq && m.modeSeq === ms) apply(2); }, VERIFY_MS);
+            }
+        });
+    }
+    return {
+        m,
+        mode(ev, hex) {                                    // the car's M Mode, whoever changed it
+            const v = mModeOf(ev, hex);
+            if (!v || v === m.mode) return;              // the same mode again (the panel's frames) is no change
+            io.log(`M Mode ${m.mode || '?'} -> ${v}`);
+            m.mode = v;
+            m.modeSeq++;
+        },
+        setup(ev, hex, now) {                              // a setup on (also already on at start) -> its mode, off -> 'off'
+            const s = mSetupOf(m, ev, hex, now);
+            if (s === null) return;
+            io.found(m.sp21, m.cid);
+            if (s === m.setup) return;
+            io.log(`M setup ${m.setup} -> ${s} (0x${ev.toString(16)} ${hex})`);
+            m.setup = s;
+            m.seq++;
+            io.clear(m.timer);
+            m.timer = io.set(() => { if (m.setup === m.applied) return; m.applied = m.setup; apply(1); }, SETTLE_MS);
+        },
+        reset(why) {                                       // the car switched off / the head unit slept
+            if (m.sp18 || m.setup || m.mode) io.log(`${why}: no M setup`);
+            io.clear(m.timer);                            // also a settle still due: nothing sent after the car is off
+            mReset(m);
+            m.seq++;
+        },
+    };
 }
 /* which flash for levels (one per key, 0 off) going from off to on: 'heat' (seat, wheel; also when both) or 'cool'
  * (ventilation); null when nothing went on */
@@ -404,6 +480,7 @@ function main() {
     const conf = loadData(DATA);
     const L = Object.assign({}, LAYOUT, conf.layout || {});
     let slots = conf.slots, settings = conf.settings, mcar = conf.mcar, apps = installedApps(OAP);   // mcar: an M setup was seen
+    let msplit = conf.msplit;                         // the car told M1 from M2 once (SP21 or the 0x8007 panel)
     const mEff = () => mcarOf(mcar, settings);       // an M car: the user's choice wins
     const SW = L.slotW, H = L.h, BW = L.buttonW, ICON_MAX = 76, HMI_PX = 84;
     const pics = {}, flash = [0, 0, 0, 0], looks = [], failAt = [0, 0, 0, 0];
@@ -430,7 +507,7 @@ function main() {
         });
     }
     const save = () => {
-        try { saveData(DATA, Object.assign(conf.layout ? { layout: conf.layout } : {}, { slots, settings, mcar, learned, vents: st.legacy.seen })); } catch (e) { log('save: ' + e.message); }
+        try { saveData(DATA, Object.assign(conf.layout ? { layout: conf.layout } : {}, { slots, settings, mcar, msplit, learned, vents: st.legacy.seen })); } catch (e) { log('save: ' + e.message); }
     };
     function drawSlot(i) {
         const ic = iconOf(slots[i], apps);
@@ -530,9 +607,9 @@ function main() {
     function onEvent(line) {
         const w = line.split(' '), svc = parseInt(w[1], 16), ev = parseInt(w[2], 16);
         if (svc === MDRIVE && ev === shift.DME.ev) sl.dme(w[3]);
-        else if (svc === MDRIVE) mSetup(ev, w[3]);
+        else if (svc === MDRIVE) { mc.mode(ev, w[3]); mc.setup(ev, w[3], Date.now()); }   // a panel frame carries the mode too
         else if (svc === VEHICLE2 && ev === KOMBI_EV) kombi(w[3]);
-        else if (svc === VCOND && ev === VCOND_EV) { if (carOff(w[3]) && (m.sp18 || m.setup)) { log(`car off (${w[3]}): no M setup`); mReset(m); } }
+        else if (svc === VCOND && ev === VCOND_EV) { if (carOff(w[3])) mc.reset(`car off (${w[3]})`); }
         else if (svc === shift.RPM.svc && ev === shift.RPM.ev) sl.rpm(w[3]);
         else {
             const before = levels(), changed = seats.apply(st, svc, ev, w[3]), k = flashKind(KEYS, before, levels());
@@ -615,22 +692,25 @@ function main() {
             close() { if (cr) cr.close(); },
         };
     })();
-    const m = { sp21: false, setup: 0 };
-    function mSetup(ev, hex) {                        // a setup on (also already on at start) -> its mode, off -> 'off'
-        const s = mSetupOf(m, ev, hex, Date.now());
-        if (s === null) return;
-        if (!mcar || (m.sp21 && !m.told)) { mcar = true; m.told = m.sp21; save(); push(); }   // an M car (found)
-        if (s === m.setup) return;
-        m.setup = s;
-        if (!settings.mmode.on || !mEff()) return;     // the user said: not an M car
-        const mode = s === 0 ? settings.mmode.off : s === 1 ? settings.mmode.m1 : settings.mmode.m2;
-        hmi(`mmode ${mode}`).then((r) => log(`M setup ${s} (0x${ev.toString(16)} ${hex}): mmode ${mode}: ${r}`));
-    }
+    const mc = mController({
+        send: (mode) => hmi(`mmode ${mode}`), log, mmode: () => settings.mmode,
+        active: () => settings.mmode.on && mEff(),    // the user said: not an M car -> nothing
+        split: () => msplit, set: setTimeout, clear: clearTimeout,
+        found(sp21, cid) {                            // an M car; M1 told from M2 (the app shows both rows from now)
+            const split = sp21 || cid;
+            if (mcar && (!split || msplit)) return;
+            // SP18 cars had one "M1 / M2 on" row (mmode.m1) until 0.7.8: M2 keeps doing what it did
+            if (split && !msplit && !sp21) settings = mergeSettings(settings, { mmode: { m2: settings.mmode.m1 } });
+            mcar = true;
+            msplit = msplit || split;
+            save(); push();
+        },
+    });
     const k = { up: false, view: null };
     function kombi(hex) {                             // Start in M SPORT (M cars): once the cluster is up, in its standard view
         const v = parseInt(hex.slice(0, 2), 16), up = clusterUp(k, hex);
         if (v !== k.view) { log(`cluster view ${k.view} -> ${v}`); k.view = v; }
-        if (up === 1 && mEff() && settings.mmode.boot) hmi('mmode sport').then((r) => log(`cluster up: mmode sport: ${r}`));
+        if (up === 1 && mEff() && settings.mmode.boot && mc.m.mode !== 'sport') hmi('mmode sport').then((r) => log(`cluster up: mmode sport: ${r}`));
     }
     function subscribe() {
         if (st.backend !== 'demo') seats.SUBS.forEach((l) => hmi(l));
@@ -734,7 +814,7 @@ function main() {
     const has = (s) => ({ heat: s.heat.have, cool: s.cool.have });
     const status = () => ({ state: { settings, slots: slots.map((s) => describe(s, apps)),
         car: { backend: st.backend, seats: { driver: has(st.seats.driver), passenger: has(st.seats.passenger) }, wheel: st.wheel.have,
-            mcar: mEff(), mfound: mcar, setups: m.sp21 ? 2 : 1 }, shift: sl.status(),
+            mcar: mEff(), mfound: mcar, setups: msplit ? 2 : 1 }, shift: sl.status(),
         notice: notice && Date.now() - notice.at < REPAIR_MS ? notice : null } });
     function push() { const l = JSON.stringify(status()) + '\n'; clients.forEach((c) => c.write(l)); }
     function targets() {
@@ -845,7 +925,7 @@ function main() {
     let tickAt = Date.now();
     setInterval(() => {                              // the head unit slept (the car off): no M setup now
         const now = Date.now();
-        if (now - tickAt >= WAKE_MS && (m.sp18 || m.setup)) { log(`woke up after ${Math.round((now - tickAt) / 1000)} s: no M setup`); mReset(m); }
+        if (now - tickAt >= WAKE_MS) mc.reset(`woke up after ${Math.round((now - tickAt) / 1000)} s`);
         if (now - tickAt >= WAKE_MS) arm('woke up', now);   // a start after a sleep: its animation too
         tickAt = now;
     }, 5000);
@@ -965,6 +1045,21 @@ function test() {
     // SP21 (0 none, 1 M1, 2 M2) is a state and wins once seen; other fields -> null
     assert.deepStrictEqual([mSetupOf(ms, 0x8018, '0201', 40000), mSetupOf(ms, 0x8001, ENTER, 50000), mSetupOf(ms, 0x8018, '00', 50000),
         mSetupOf(ms, 0x8018, '03', 50000), mSetupOf(ms, 0x8005, '01', 50000)], [2, null, 0, null, null]);
+    // SP18 with the M1 / M2 panel (mgu-m4 2026-11-29, the car's frames): 0x8007 byte 5 says on / off per button; once seen,
+    // the 0x8001 toggle is ignored; panel 0 (gone, also the subscription's frame) -> null; "not active" only ends its own
+    const mp = { sp21: false, setup: 0 };
+    const step = (ev, hex) => { const s = mSetupOf(mp, ev, hex, 0); if (s !== null) mp.setup = s; return s; };
+    assert.deepStrictEqual([step(0x8007, '03010fff0f00010101'), step(0x8007, '03010fff0f05020202'), step(0x8001, '01010202020202020000010000'),
+        step(0x8007, '03030fff0f00020202'), step(0x8007, '03030fff0f08010101'), step(0x8007, '03030fff0f06010101'),
+        step(0x8001, '01010202010101010000010000'), step(0x8007, '03030fff0f07020202'), step(0x8007, '03030fff0f06010101'),
+        step(0x8007, '03030fff0f08010101')], [null, 1, null, null, null, 0, null, 2, null, 0]);
+    // the M Mode now: 0x8007 byte 1 (1-2 ROAD, 3-4 SPORT, 5-6 TRACK), 0x8005 byte 1 (1-3); other fields / not filled -> null
+    assert.deepStrictEqual([mModeOf(0x8007, '03010fff0f00010101'), mModeOf(0x8007, '03040fff0f00010101'), mModeOf(0x8007, '03050fff'),
+        mModeOf(0x8007, '030f0fff'), mModeOf(0x8005, '03020012'), mModeOf(0x8005, '03030012'), mModeOf(0x8005, '030f'), mModeOf(0x8001, '01020202')],
+        ['road', 'sport', 'track', null, 'sport', 'track', null, null]);
+    // the mode a setup asks for: off -> the off one; M2's own row only on a car that tells M1 from M2
+    const mm = { m1: 'sport', m2: 'track', off: 'road' };
+    assert.deepStrictEqual([mTarget(0, mm, true), mTarget(1, mm, true), mTarget(2, mm, true), mTarget(2, mm, false)], ['road', 'sport', 'track', 'sport']);
     // gestures: tap, hold, slide off, nothing; a button key taps but never holds
     let timers = [], ev = [];
     const T = { set: (f) => { timers.push(f); return f; }, clear: (f) => { timers = timers.filter((x) => x !== f); } };
@@ -994,9 +1089,78 @@ function test() {
     assert.deepStrictEqual(at4(coolOn, 36, LAYOUT.iconY), [0, 0, 0, 0], '... not left of it');
     const p = pill(150, 120, 10, 20, 1);
     assert.strictEqual(p.data[(60 * 150 + 75) * 4 + 3], 255); assert.strictEqual(p.data[3], 0);
+    assert.strictEqual(mergeSettings(SETTINGS, { mapAlerts: { on: true } }).mapAlerts, undefined, 'a 0.7.x test build\'s map alerts: dropped');
     seats.test();
     shift.test();
-    console.log('overlays self-check ok');
+    return mControllerTest().then(() => console.log('overlays self-check ok'));
+}
+/* the M controller with the car's frames (mgu-m4 2026-11-29), fake timers and a fake hmictl */
+async function mControllerTest() {
+    const assert = require('assert');
+    const tick = () => new Promise((res) => setImmediate(res));      // the send's .then
+    function rig(split, send) {
+        const r = { sent: [], timers: [] };
+        r.c = mController({ send: send || ((x) => { r.sent.push(x); return Promise.resolve('ok sent (no status)'); }), log: () => {},
+            mmode: () => ({ on: true, m1: 'sport', m2: 'track', off: 'road' }), active: () => true, split: () => split, found: () => {},
+            set: (f, ms) => { const t = { f, ms }; r.timers.push(t); return t; }, clear: (t) => { r.timers = r.timers.filter((x) => x !== t); } });
+        r.ev = (ev, hex) => { r.c.mode(ev, hex); r.c.setup(ev, hex, 0); };
+        r.fire = async () => { const t = r.timers.shift(); assert.ok(t, 'a timer is due'); t.f(); await tick(); return t.ms; };
+        return r;
+    }
+    const M1 = '03010fff0f05020202', SPORT_M1 = '03030fff0f05020202', M1OFF = '03030fff0f06010101', ROAD_M1OFF = '03010fff0f06010101';
+    // M1 from ROAD -> SPORT once (the car follows: not again); M1 off -> ROAD
+    let r = rig(true);
+    r.ev(0x8007, '03010fff0f00010101'); r.ev(0x8005, '03010009');
+    r.ev(0x8007, M1); r.ev(0x8001, '01010202020202020000010000');     // the panel first, then the pulse (ignored)
+    assert.strictEqual(await r.fire(), SETTLE_MS);
+    assert.deepStrictEqual(r.sent, ['sport']);
+    r.ev(0x8007, SPORT_M1);                                            // the car took it
+    assert.strictEqual(await r.fire(), VERIFY_MS);
+    assert.deepStrictEqual(r.sent, ['sport'], 'taken: not again');
+    r.ev(0x8007, M1OFF); await r.fire();
+    assert.deepStrictEqual(r.sent, ['sport', 'road']);
+    r.ev(0x8007, ROAD_M1OFF); await r.fire();
+    assert.strictEqual(r.timers.length, 0);
+    // SPORT by hand, then M1 (SPORT): nothing sent; M2 (TRACK): sent, no retry; "M1 not active" with M2 on: nothing
+    r = rig(true);
+    r.ev(0x8007, '03030fff0f00010101'); r.ev(0x8007, SPORT_M1); await r.fire();
+    assert.deepStrictEqual(r.sent, []);
+    r.ev(0x8007, '03030fff0f07020202'); await r.fire();
+    assert.deepStrictEqual([r.sent, r.timers.length], [['track'], 0], 'track: no retry');
+    r.ev(0x8007, M1OFF);
+    assert.strictEqual(r.timers.length, 0, 'M1 not active while M2 is on');
+    // the car doesn't follow (no M Mode notification at all): once more, then no more
+    r = rig(true);
+    r.ev(0x8007, M1); await r.fire(); await r.fire();
+    assert.deepStrictEqual([r.sent, r.timers.length], [['sport', 'sport'], 0]);
+    // M1 on and off again within the settle: nothing
+    r = rig(true);
+    r.ev(0x8007, M1); r.ev(0x8007, ROAD_M1OFF); await r.fire();
+    assert.deepStrictEqual([r.sent, r.timers.length], [[], 0]);
+    // the M Mode not known (an SP21 car that may not report it): sent as before, no retry
+    r = rig(true);
+    r.c.setup(0x8018, '01', 0); await r.fire();
+    assert.deepStrictEqual([r.sent, r.timers.length], [['sport'], 0]);
+    // one row (no split): M2 does what M1 does
+    r = rig(false);
+    r.ev(0x8007, '03010fff0f07020202'); await r.fire();
+    assert.deepStrictEqual(r.sent, ['sport']);
+    // the car switched off with a retry due: cleared, the mode forgotten, the next M1 sends again
+    r = rig(true);
+    r.ev(0x8007, M1); await r.fire(); r.c.reset('car off');
+    assert.deepStrictEqual([r.timers.length, r.c.m.mode, r.c.m.setup], [0, null, 0]);
+    r.c.setup(0x8007, M1, 0); await r.fire();
+    assert.deepStrictEqual(r.sent, ['sport', 'sport']);
+    // changed by hand inside the check's window (TRACK): not sent again
+    r = rig(true);
+    r.ev(0x8007, M1); await r.fire(); r.ev(0x8005, '03030012'); await r.fire();
+    assert.deepStrictEqual([r.sent, r.timers.length], [['sport'], 0]);
+    // the answer comes late, after a newer setup change: no check for the old send, only the new settle
+    let late;
+    r = rig(true, () => new Promise((res) => { late = res; }));
+    r.ev(0x8007, M1); await r.fire(); r.ev(0x8007, ROAD_M1OFF);
+    late('ok'); await tick();
+    assert.deepStrictEqual(r.timers.map((t) => t.ms), [SETTLE_MS]);
 }
 
-if (process.argv[2] === '--test') test(); else main();
+if (process.argv[2] === '--test') test().catch((e) => { console.error(e); process.exit(1); }); else main();
