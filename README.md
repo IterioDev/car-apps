@@ -160,7 +160,7 @@ module that is still waking is asked again, nothing is stopped that never starte
 not with the car on) is not asked again while the control is held, and the seat comes back from Easy exit also when
 Comfort starts with the car already on (Seats 1.6.5 says why when a move did not happen). 0.6.12 also sends the color to every light of a bus at once (where its lights have the
 main color, no zone colors), so lights the body controller leaves out of its list (a retrofitted console light, for example) take it too, and a light search that
-comes back busy is asked again. Not car-tested yet.
+comes back busy is asked again. 0.6.13 relays two more requests for the IterioDev cluster design (below). Not car-tested yet.
 
 Bowers & Wilkins speaker and tweeter lights are not controllable: they keep the car's own color (set it in the car's menu, or with the car's colors in the app). On some cars (an M8 tested) the dash lights are not reachable either.
 
@@ -182,7 +182,10 @@ waits for the seat's stop first; the log names the car signals the head unit ans
 `/run/iteriodev-comfort/ctl.sock`; the zones' colors and the seat memories are kept in
 `/var/opt/iteriodev-comfort/data.json`. From 0.6.6 the socket also answers other tools' reads (UDS 22 with a two-byte
 identifier, any unit), so a tool on the same head unit uses Comfort's one diagnostic session instead of opening a
-second one beside it; the only writes stay the ambient light's.
+second one beside it; the only writes stay the ambient light's. From 0.6.13 it also passes the IterioDev cluster design's
+instrument cluster restart (UDS 11 01 to the cluster only, only once Comfort's own speed reading has stayed 0 for 3 s,
+with no seat or steering column moving, at most once a minute) and its ethanol content read (UDS 23, one fixed DME
+address only).
 
 ## Tailscale (tool `iteriodev-tailscale`)
 

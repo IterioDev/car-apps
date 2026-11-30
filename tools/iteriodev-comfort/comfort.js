@@ -66,6 +66,9 @@
  * 0.6.11: state.seats.failed = {seat, axis, why, at} for 6 s after a move that failed (no answer, refused): the app says so
  * 0.6.12 (customer G20 2026-11-30: a retrofitted console light stayed in the car's colour): the ambient colour also to
  *   every light of a bus at once (NAD 0, ambient.js), a busy light read (7F 22 21) asked again
+ * 0.6.13 (for the cluster tool 0.3.40): {op:'diag'} also the cluster reset 11 01 to the KOMBI 0x60 (only with our own speed
+ *   reading fresh and 0 for 3 s, no seat work, one a minute also over restarts: resetRefused(), asked again when it
+ *   leaves the UDS queue; logged) and the DME 0x12 ethanol read 23 14 B00060D2 01 (a failure logged when it changes)
  * Data /var/opt/iteriodev-comfort/data.json { ambient, memories:{driver:[3], passenger:[3]}, room, exit:{driver, passenger},
  * pre:{driver, passenger}, out:{driver, passenger} (where our last easy exit move left it), settings } (0.3.x: exit / pre
  * the driver's alone, read as the driver's).
@@ -88,8 +91,29 @@ function diagAllowed(q) {
     // 0.6.6: any read (22 + a 2-byte DID, any unit) - another tool's reads (boost, battery %, the VIN) go through
     // this one session instead of a second TASU client beside ours; writes stay the ambient light's only
     if (q.sid === 0x22) return Number.isInteger(q.target) && q.target > 0 && q.target <= 0xff && d.length === 2;
+    // 0.6.13, the cluster tool: the KOMBI's hardReset (when: resetRefused) and listed bytes of the DME's memory
+    // (23 ReadMemoryByAddress, ALFID 14 = a 4-byte address and a 1-byte size): B00060D2 the ethanol content
+    const MEM = [[0x14, 0xb0, 0x00, 0x60, 0xd2, 0x01]];
+    if (q.sid === 0x11) return q.target === 0x60 && d.length === 1 && d[0] === 0x01;
+    if (q.sid === 0x23) return q.target === 0x12 && MEM.some((m) => m.length === d.length && m.every((v, i) => v === d[i]));
     return q.sid === 0x2e && q.target === 0x40 && d.length === 9 && ((d[0] === 0xda && d[1] === 0x5e) || (d[0] === 0xe3 && d[1] === 0xd1));
 }
+/* 0.6.13: the cluster reset only parked - our own speed reading fresh (SPEED_FRESH_MS) and 0 for 3 s or more; no fresh
+ * speed: never -, with no seat or column work running (a KOMBI resetting without an answer holds the UDS queue) and one
+ * a minute, counted from the last one sent (also before a restart: RESET_FILE).
+ * s: { speed: the raw fresh speed or null, zeroMs: how long it has read 0, busy: seat work, now, last: ms on a monotonic
+ * clock, last null = none }. '' = go, else why not */
+function resetRefused(s) {
+    if (typeof s.speed !== 'number') return 'not parked (no fresh speed)';
+    if (s.speed !== 0) return 'not parked';
+    if (!(s.zeroMs >= 3000)) return 'not parked (standing under 3 s)';
+    if (s.busy) return 'a seat is moving';
+    // a last one ahead of now (a broken file): none
+    return typeof s.last === 'number' && s.last <= s.now && s.now - s.last < 60000 ? 'one reset a minute' : '';
+}
+const mono = () => { const t = process.hrtime(); return t[0] * 1e3 + t[1] / 1e6; };   // ms since boot, a clock change does not move it
+// not in the RuntimeDirectory /run/iteriodev-comfort: systemd empties that at every stop, Restart=always's too
+const RESET_FILE = process.env.COMFORT_RESET || '/run/iteriodev-comfort-reset';
 const amb = require('./ambient');
 const seat = require('./seat');
 
@@ -208,8 +232,12 @@ function main() {
     }
 
     const diag = new uds.Uds(hmi, log);
-    const car = { speed: null, speedAt: 0, rpm: null, rpmAt: 0, ambientOn: null, on: false, mode: null, cond: null,
+    const car = { speed: null, speedAt: 0, zeroSince: 0, rpm: null, rpmAt: 0, ambientOn: null, on: false, mode: null, cond: null,
         door: { driver: null, passenger: null }, occ: { driver: null, passenger: null } };
+    // 0.6.13: mono() of the last cluster reset sent, also from before a restart (RESET_FILE; unreadable: none); a failing
+    // DME memory read's error (logged when it changes)
+    let lastReset = null, memErr = '';
+    try { const v = parseFloat(fs.readFileSync(RESET_FILE, 'utf8')); if (v >= 0) lastReset = v; } catch (e) { /* none */ }
     // A known off/standing condition is a fallback, not the default false car.on.
     // Condition notifications may be change-only: retain it until invalidated,
     // changed explicitly, or the helper connection is lost; no short expiry timer.
@@ -233,8 +261,16 @@ function main() {
     // Preserve speed/RPM policy; absent readings need an explicitly valid off/standing condition.
     const fresh = (t) => t > 0 && Date.now() >= t && Date.now() - t < SPEED_FRESH_MS;
     const parked = () => (fresh(car.speedAt) ? car.speed < STOP_SPEED : fresh(car.rpmAt) ? car.rpm < STOP_RPM : conditionStanding);
-    const u16 = (k) => (hex) => { const v = parseInt((hex || '').slice(0, 4), 16); if (v >= 0 && v !== 0xffff) { car[k] = v; car[k + 'At'] = Date.now(); } };
-    const speed = u16('speed'), rpm = u16('rpm');
+    const u16 = (k) => (hex) => {                     // true: a reading taken
+        const v = parseInt((hex || '').slice(0, 4), 16);
+        if (v >= 0 && v !== 0xffff) { car[k] = v; car[k + 'At'] = Date.now(); return true; }
+        return false;
+    };
+    // 0.6.13: since when the speed has read 0 with no stale gap (car.zeroSince, 0: not; the cluster reset wants 3 s)
+    const speed16 = u16('speed'), rpm = u16('rpm'), speed = (hex) => {
+        const held = fresh(car.speedAt) && car.speed === 0 && car.zeroSince > 0;
+        if (speed16(hex)) car.zeroSince = car.speed !== 0 ? 0 : held ? car.zeroSince : car.speedAt;
+    };
     // the front doors: their changes only (a state seen first - a restart with a door open - moves nothing out). 0.6.11
     // (G20 report 2026-11-30: back in after a few minutes, engine on, the seat stayed out): the way back is looked at on a
     // first state too - Comfort started (the head unit woke) with the car already on and the door shut never moved it back
@@ -451,6 +487,8 @@ function main() {
     // same seat replaces the older; they stop a memory move or Make room
     const AUTO = ['exit', 'back'], want = { driver: null, passenger: null };
     let autoRun = false;
+    // 0.6.13: seat / column work running or waiting (as the shutdown waits for): the cluster reset is refused meanwhile
+    const seatWork = () => !!(mover.busy || mover.next || busyJob || autoRun);
     function auto(s, name, fn) {
         if (shuttingDown) return;
         want[s] = { name, fn };
@@ -574,12 +612,31 @@ function main() {
         const seatOk = q.seat === 'driver' || q.seat === 'passenger';
         if (q.op === 'diag') {
             if (!diagAllowed(q)) { c.write(JSON.stringify({ diag: { id: q.id, ok: false, error: 'not allowed' } }) + '\n'); return; }
-            const ms = Math.min(20000, Math.max(1000, q.ms | 0 || 5000)), what = `${q.target.toString(16)} ${q.sid.toString(16)} ${Buffer.from(q.data).toString('hex')}`;
-            diag.send(q.target, q.sid, q.data, ms, false, true).then((u) => {   // 0.6.11: after our own (seat) work
-                if (q.sid !== 0x22) log(`diag ${what}: ${Buffer.from(u).toString('hex')}`);   // 0.6.6: reads (boost: 1-2 a second) not logged
+            // 0.6.13: the cluster reset - checked when asked and again when it leaves the UDS queue (seat work queued before
+            // it goes first; not behind the relay's reads); the minute counts from one that went. Its answer waited for
+            // 1.5 s at most (a KOMBI resetting without one holds the queue). Logged once: refused, or its answer (a refusal
+            // at the queue: as its answer)
+            const reset = q.sid === 0x11, mem = q.sid === 0x23;
+            const ms = reset ? 1500 : Math.min(20000, Math.max(1000, q.ms | 0 || 5000)), what = `${q.target.toString(16)} ${q.sid.toString(16)} ${Buffer.from(q.data).toString('hex')}`;
+            const why = (now) => resetRefused({ speed: fresh(car.speedAt) ? car.speed : null,
+                zeroMs: car.zeroSince > 0 ? Date.now() - car.zeroSince : 0, busy: seatWork(), now, last: lastReset });
+            const no = reset ? why(mono()) : '';
+            if (no) { log(`diag ${what}: ${no}`); c.write(JSON.stringify({ diag: { id: q.id, ok: false, error: no } }) + '\n'); return; }
+            const gate = reset ? () => {
+                const now = mono(), w = why(now);
+                if (w) return w;
+                lastReset = now;
+                try { fs.writeFileSync(RESET_FILE, String(now)); } catch (e) { log(`diag reset: ${e.message}`); }
+                return '';
+            } : undefined;
+            diag.send(q.target, q.sid, q.data, ms, false, !reset, gate).then((u) => {   // 0.6.11: reads after our own (seat) work
+                // 0.6.6: reads (boost: 1-2 a second) not logged; 0.6.13: nor the DME memory read (every 10 s)
+                if (q.sid !== 0x22 && !mem) log(`diag ${what}: ${Buffer.from(u).toString('hex')}`);
+                if (mem) memErr = '';
                 c.write(JSON.stringify({ diag: { id: q.id, ok: true, uds: Buffer.from(u).toString('hex') } }) + '\n');
             }, (e) => {
-                log(`diag ${what}: ${e.message}`);
+                if (!mem || e.message !== memErr) log(`diag ${what}: ${e.message}`);   // 0.6.13: the memory read's when it changes
+                if (mem) memErr = e.message;
                 c.write(JSON.stringify({ diag: { id: q.id, ok: false, error: e.message, code: e.code } }) + '\n');
             });
             return;
@@ -688,5 +745,9 @@ if (process.argv.includes('--test')) {
     assert(!ok(0x40, 0x2e, [0xd3, 0x5d, 1]) && !ok(0x6e, 0x2e, [0xd7, 0x08, 0, 1, 0]) && !ok(0x40, 0x31, [1, 0xa5, 0xf1]) && ok(0x12, 0x22, [0xf1, 0x50]),
         'diag: no other writes or routines');
     assert(!ok(0x40, 0x22, [0xda]) && !ok(0x40, 0x22, [0xda, 256]) && !diagAllowed({ target: 0x40, sid: 0x22, data: 'da5f' }), 'diag: bad data');
+    // 0.6.13 (all cases: test-diag-allowed.js)
+    const eth = [0x14, 0xb0, 0x00, 0x60, 0xd2, 0x01], st = (o) => resetRefused(Object.assign({ speed: 0, zeroMs: 3000, busy: false, now: 61000, last: null }, o));
+    assert(ok(0x60, 0x11, [1]) && !ok(0x40, 0x11, [1]) && ok(0x12, 0x23, eth) && !ok(0x40, 0x23, eth) && !ok(0x12, 0x23, [0x14, 0, 0, 0, 0, 1]), 'diag: cluster tool');
+    assert(st({}) === '' && st({ speed: 64 }) === 'not parked' && st({ zeroMs: 2999 }) !== '' && st({ busy: true }) !== '' && st({ last: 1001 }) !== '', 'diag: reset');
     console.log('comfort ok');
 } else main();

@@ -46,10 +46,12 @@ class Uds {
     constructor(hmi, log) { this.hmi = hmi; this.log = log || (() => {}); this.q = []; this.cur = null; }
 
     /** ms: how long to wait for the answer (a probe of a unit the car may lack: shorter, the queue waits behind it);
-     * low: another tool's read (the ctl.sock relay) - after our own queued work */
-    send(target, sid, data, ms, cleanup, low) {
+     * low: another tool's read (the ctl.sock relay) - after our own queued work;
+     * gate (0.6.13, the cluster reset): () => '' | why not, asked when the request leaves the queue - why not: rejected
+     * with it as the message, never sent */
+    send(target, sid, data, ms, cleanup, low, gate) {
         return new Promise((res, rej) => {
-            const c = { target, sid, data: Array.from(data || []), ms, res, rej, cleanup: cleanup === true, low: low === true };
+            const c = { target, sid, data: Array.from(data || []), ms, res, rej, cleanup: cleanup === true, low: low === true, gate };
             if (this.shuttingDown && !isStop(target, sid, c.data) && !c.cleanup) {
                 rej(new Error('service shutting down')); return;
             }
@@ -78,7 +80,9 @@ class Uds {
 
     pump() {
         if (this.cur || !this.q.length) return;
-        const c = this.cur = this.q.shift();
+        const c = this.q.shift(), why = c.gate ? c.gate() : '';
+        if (why) { c.rej(new Error(why)); this.pump(); return; }
+        this.cur = c;
         // the answer's time counts from the request's going out, not from its waiting behind hmictl's line before it
         this.hmi(line(c.target, c.sid, c.data), false, isStop(c.target, c.sid, c.data) || c.cleanup).then((r) => {
             if (this.cur !== c) return;
@@ -165,7 +169,28 @@ if (require.main === module && process.argv.includes('--test')) {
                 u2.send(0x12, 0x22, [0x42, 0x02], 5000, false, true);
                 assert.deepStrictEqual(u2.q.map(k), ['6e 2e 215,8,0,0,0', '6e 22 215,2', '6e 2e 215,8,0,1,100', '12 22 66,1', '12 22 66,2']);
                 assert.strictEqual(k(u2.cur), '12 22 66,5');
-                console.log('uds ok');
+                // 0.6.13: a gated request (the cluster reset, not low) goes ahead of the relay's reads, after our work
+                // queued before it, ahead of work queued after it; its gate is asked when it leaves the queue
+                const sent3 = [], r3 = [], u3 = new Uds((l) => { sent3.push(l.slice(22, 26)); return new Promise(() => {}); });
+                let gate = '', asked = 0;
+                u3.send(0x6e, 0x22, [0xd7, 0x02]);                        // in flight
+                u3.send(0x6e, 0x2e, [0xd7, 0x08, 0, 1, 100]);              // seat work, queued
+                u3.send(0x12, 0x22, [0x42, 0x01], 5000, false, true);    // a relay read
+                u3.send(0x60, 0x11, [1], 5000, false, false, () => { asked++; return gate; }).then(() => r3.push('ok'), (e) => r3.push(e.message));
+                u3.send(0x6d, 0x2e, [0xd7, 0x08, 0, 1, 100]);              // seat work after it
+                assert.deepStrictEqual([u3.q.map(k), asked], [['6e 2e 215,8,0,1,100', '60 11 1', '6d 2e 215,8,0,1,100', '12 22 66,1'], 0]);
+                u3.finish([0x62, 0xd7, 0x02]); u3.finish([0x6e]);         // the two before it answered
+                assert.deepStrictEqual([k(u3.cur), asked], ['60 11 1', 1]);
+                u3.finish([0x51, 0x01]);
+                // refused when it would leave (the car moving by then): never sent, the next one goes
+                gate = 'not parked';
+                u3.send(0x60, 0x11, [1], 5000, false, false, () => { asked++; return gate; }).then(() => r3.push('ok'), (e) => r3.push(e.message));
+                u3.finish([0x6e]);                                        // the seat work in front of it answered
+                assert.deepStrictEqual([sent3, asked, k(u3.cur)], [['6e22', '6e2e', '6011', '6d2e', '1222'], 2, '12 22 66,1']);
+                setImmediate(() => {
+                    assert.deepStrictEqual(r3, ['ok', 'not parked']);
+                    console.log('uds ok');
+                });
             });
         });
     });
