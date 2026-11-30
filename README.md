@@ -20,6 +20,7 @@ app platform and show up in *All apps* like BMW's apps.
 | Car Data | `iteriodev_cardash` | **iDrive 8 only** (from 1.2.0; iDrive 7 cars keep 1.1.10). Live engine data: engine speed, boost, power and torque with their peaks, oil, coolant and intake temperatures, battery voltage; fuel and air values with their last 5 minutes; a trip computer (distance, fuel, cost); gearbox data (ZF 8HP, read-only); the engine unit's values in groups; on diesel cars the particulate filter (DPF). See below. |
 | Drag Timer | `iteriodev_draggy` | **iDrive 8 only** from 1.2.0 (iDrive 7 cars that have 1.1.8 keep it). Acceleration timer: stand still, launch, and it times the run with splits and a speed-over-time chart. Power run: floor it in one gear for power and torque over rpm, with a baseline to compare (from cauliflowermossgrape's idrive7-apps). Keeps your best times; km/h or mph. |
 | Drive Recorder | `oap-driverecorder-next` | **iDrive 7 and iDrive 8** (2.4.0 car-tested on iDrive 8; see below). Keeps the car's cameras recording and saves a clip when you tap *Save clip* (by default the 20 s before and the 10 s after); watch, lock, delete and copy clips to a USB stick while the car stands still. Over 4 GB the oldest unlocked clips are replaced. By touch or, from 2.5.0, the iDrive controller. Records the camera unit's stream itself, so BMW's provisioning does not matter. Needs the Drive Recorder player below (the Store installs it with the app). |
+| Dyno Mode | `iteriodev_dynomode` | **iDrive 8 only.** For an xDrive car on a 2WD dynamometer: switches the front axle off through the DSC's own diagnostic switch, standing still. The DSC turns xDrive back on by itself at the next ignition off/on. Shows the mode the transfer case reports (engine on or off; read when the screen opens and on *Check*), the DSC's variant and the engine state. See below. |
 | eDrive | `iteriodev_edrive` | **iDrive 8 only.** For plug-in hybrids: the real electric range, learned from how the car is driven, the charge level and battery health, live power and cell voltages, and a log of the charges with their cost. Read-only. On a car without a high-voltage battery it says so and shows the 12 V battery; on a 48 V mild hybrid (from 1.1.0) also its 48 V battery (charge, health, power) and DC/DC converter, from jezikk82's patch to cauliflowermossgrape's idrive7-apps. Not tested on a car yet. |
 | Fault Codes | `iteriodev_dtcscan` | **iDrive 8 only** (from 1.2.0; iDrive 7 cars keep 1.1.4). Reads the fault memory of every control unit in the car, shows each fault with its text and clears it when you ask. Also lists the car's Check Control messages. |
 | Live Adjustments | `iteriodev_liveadjust` | **iDrive 8 only** (from 1.1.0; iDrive 7 cars keep 1.0.7). For an MHD- or MG Flasher-tuned DME, a tab each: engine map (MHD 1-4, MG Flasher 1-5), MG Flasher burble slots, Max Cooling, plus the exhaust flap (open, close, back to the DME). See below. |
@@ -393,12 +394,32 @@ start of the head unit; then pick **Turn View AR** in the cluster's widget menu 
 On iDrive 8 the cluster parks the widget after each tool update: pick it again. Tool messages:
 `/var/opt/iteriodev-turnview/turnview.log`.
 
+## Dyno Mode (iDrive 8 only)
+
+> [!NOTE]
+> **Car-tested** (engine off): the 2WD switch (1.1.5; 1.2.1 on a G20-family car, DSC_G20 `0F2510`, the transfer case
+> reporting the front axle off at once). The try with the engine running is not car-tested yet.
+
+**Dyno Mode is for the dynamometer only.** It changes something in the car only while it stands still; the DSC
+itself refuses the switch with the ignition off (since 1.2.1 the app no longer reads the ignition itself). On the
+rollers: selector in P, tap *2WD now* twice. It is tried with the engine running (a G01 X3 M40i's DSC_G30N `0F2850`
+takes it, measured in [idrive7-apps #64](https://github.com/cauliflowermossgrape/idrive7-apps/issues/64)); a DSC that
+refuses it then (the G22's DSC_G20 `0F2510`) gets the message to switch the engine off: ignition on with the engine
+off (Start/Stop without the brake), tap *2WD now* twice, then start the engine without switching the ignition off. The
+cluster shows an all-wheel-drive notice ("Four-wheel drive system ... Handling and drive power may be affected"). The
+parking brake does not need to be on (car-tested). Back to xDrive: an ignition off and on, or on DSC_G30N *AWD* (two
+taps).
+
+**Install:** in the Store, **Dyno Mode** -> *Install*, then restart the head unit once. A head unit that installed it
+from IterioDev/car-apps-private updates it from here by itself.
+
 ## What is in this repository
 
 - `apps/<id>/`: one folder per app with its package `<id>@<version>.tgz`, its `app.json` (version, title,
   description, the head units it is for, what it needs and requires) and `icon.png`. A package is a source
   package (`mgu-app.json`, as the Store itself ships): the Store's deploy tool builds it on the head unit with that
-  unit's own app SDK when it installs it, so one package serves iDrive 7 and iDrive 8.
+  unit's own app SDK when it installs it, so one package serves iDrive 7 and iDrive 8. Dyno Mode's is a built
+  iDrive 8 package.
 - `tools/<id>/`: one folder per tool with its prebuilt files and `component.json`.
 - `mgu-repo.json`: what mgu-store reads. Every folder under `apps/` is an app and the tools are listed; the apps'
   build step, `tools/prebuilt.js`, does nothing because the package is already here.
@@ -411,7 +432,8 @@ Use at your own risk. These apps are not made or endorsed by BMW. Fault Codes ca
 when you ask); Live Adjustments switches MHD and MG Flasher maps and burbles and drives the exhaust flap (not affiliated with MHD or MG Flasher); Drive Recorder
 puts the cameras into their Drive Recorder mode; Ambient Light sets the interior light's colors and Seats moves the
 front seats and an electric steering column (through the Comfort tool); Turn View asks the camera unit for its front
-view during a route; the other apps only read from the car.
+view during a route; Dyno Mode switches the front axle off (rear-wheel drive only) until the next ignition cycle; the
+other apps only read from the car.
 
 ## License
 

@@ -1,0 +1,36 @@
+# Dyno Mode
+
+For an xDrive G-series car on a 2WD dynamometer: switches the front axle off through the DSC's own switch for the current ignition cycle (clears at the next ignition), standing still with the ignition on; tried with the engine running, the app asks for the engine off if the DSC needs it. Shows the mode the transfer case reports, the DSC's variant and the engine state.
+
+Version 1.2.1 · iDrive 8 only · package `iteriodev_dynomode` · [all apps and how to install](../../README.md)
+
+> [!NOTE]
+> Car-tested: the 2WD switch with the engine off (1.1.5; 1.2.1 on a G20-family car, DSC_G20 `0F2510`, the transfer case reporting the front axle off at once). The try with the engine running is not tested on a car yet. 1.2.1: no ignition check of its own any more (a G20-family body module in diagnosis mode did not answer it, so 2WD was refused as "ignition unknown"); the only gate is standing still, the DSC refuses the switch with the ignition off.
+
+## Screens
+
+Screens from the app's offline test against a simulated car, so the values are made up. The climate bar along the bottom is the test's stand-in for the car's own.
+
+### Ready
+
+![Ready](screenshots/home-awd.png)
+
+xDrive as usual, standing still. Shows the transfer case, the DSC's variant and the engine state.
+
+### Confirm
+
+![Confirm](screenshots/home-confirm.png)
+
+2WD needs a second tap within 5 s.
+
+### 2WD
+
+![2WD](screenshots/home.png)
+
+Front axle off, as the transfer case reports. It clears at the next ignition off/on.
+
+### Moving
+
+![Moving](screenshots/home-moving.png)
+
+The switch waits until the car stands still.
