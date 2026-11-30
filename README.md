@@ -1,13 +1,13 @@
 # car-apps
 
 > [!WARNING]
-> **Not tested on iDrive 7.** These apps and tools have been tested only on iDrive 8, in the emulator and on a real
-> car. Drive Recorder installs on iDrive 7 too; 2.3.5 to 2.3.12 recorded, saved and copied clips on one G20, 2.4.0's
-> new recording path has not run on an iDrive 7 car yet (see its section). Ambient Light
-> and Seats (with the Comfort tool), and Tailscale from 1.1.1 (with its tool), install on iDrive 7 too, not run on an
-> iDrive 7 car yet. Every other app is iDrive 8 only; iDrive 7 cars keep the versions they have: Car Data
-> 1.1.10, Drag Timer 1.1.8, Fault Codes 1.1.4 and Live Adjustments 1.0.7 (checked there only as far
-> as building against iDrive 7's app SDK).
+> **iDrive 7: only partly car-tested.** Everything here is tested on iDrive 8 (in the emulator and on real cars).
+> On iDrive 7 these have run on a car: Drive Recorder 2.3.5 to 2.3.12 (one G20; 2.4.0's new recording path not yet,
+> see its section), Turn View's camera in the cluster (G20) and its Night Vision picture (G12), the Comfort tool's
+> ambient light colors (M8) and Screen share (1.0.9 and 1.0.10). Ambient Light's and Seats' screens and Tailscale from
+> 1.1.1 (with its tool) install on iDrive 7 but have not run on an iDrive 7 car yet. Every other app is iDrive 8 only;
+> iDrive 7 cars keep the versions they have: Car Data 1.1.10, Drag Timer 1.1.8, Fault Codes 1.1.4 and Live
+> Adjustments 1.0.7 (checked there only as far as building against iDrive 7's app SDK).
 
 Apps and tools by IterioDev for BMW head units with iDrive 7 and iDrive 8 (MGU). The apps run in the head unit's own
 app platform and show up in *All apps* like BMW's apps.

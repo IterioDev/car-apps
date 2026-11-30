@@ -13,6 +13,16 @@ speed, e.g. for kerbs and tight gaps. Calibrating still shows its marks in the c
 
 **Tool 0.9.1:** the turn sign shows at every turn again (on iDrive 7 it showed at the first turn of a drive only).
 
+**BMW Night Vision (1.7.0, tool 0.10.0):** on a car with Night Vision, the Camera page also offers **Camera: Front |
+Night Vision**: the Night Vision camera's picture instead of the front camera, in the cluster or on the head unit, with
+the turn card (no turn sign). The tool takes the head unit's Night Vision video input at every start and keeps it, so
+**BMW's own Night Vision screen then stays black**; uninstall the tool to get it back. Car-tested on iDrive 7 (G12).
+
+**In the IterioDev cluster design (tool 0.11.0, iDrive 7):** with the design's ID8 Road or ID8 Sport, Turn View can
+show in the design's centre widget, where Waze's map shows (see the main README). Not car-tested yet.
+
+**1.7.1:** the apps-menu tile shows the M style icon; the app itself is unchanged.
+
 **iDrive 8:** pick **Turn View AR** in the cluster's widget menu (from the car's next start after installing).
 
 **iDrive 7:** Turn View is **off at every start of the car** (1.5.0, tool 0.7.0; the last setting is not kept): switch it
@@ -32,7 +42,7 @@ does not give the front camera alone, Turn View asks for front + rear, then all 
 from those. Only a camera unit that gives the rear camera and never the front makes the iDrive 8 widget show *No front
 camera* and nothing else. Turn View does not need Drive Recorder: it receives the camera itself.
 
-Version 1.6.0 (tool `iteriodev-turnview` 0.9.0) · iDrive 7 + iDrive 8 · package `iteriodev_turnview` ·
+Version 1.7.1 (tool `iteriodev-turnview` 0.11.0) · iDrive 7 + iDrive 8 · package `iteriodev_turnview` ·
 [all apps and how to install](../../README.md)
 
 > [!NOTE]
