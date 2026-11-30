@@ -145,6 +145,28 @@ test('a fault still there after the read stays, with its kind logged', async () 
     const t = fixture({ on: true, read: faulty(9) }); await t.apply(true); await t.advance(31000);
     eq([t.reads().length, t.api.state().modules[0].fault], [3, true]); eq(t.logs.some((x) => /fault \(open load\)/.test(x)), true);
 });
+// 0.6.9 (330e 2026-11-25): the gateway refused both bus reads at the start -> 0 modules all boot
+test('a gateway refusal is looked for again after 60 s, a module refusal never', async () => {
+    let gw = 2;
+    const t = fixture({ on: true, read: (p) => { if (gw-- > 0) throw Object.assign(Error('refused by the gateway'), { code: 0x25, gateway: true }); return modules(p); } });
+    await t.apply(true); eq(t.reads().length, 2);
+    await t.advance(30000); eq(t.reads().length, 2);                  // not at 20 s
+    await t.advance(31000); eq(t.reads().length, 4); eq(t.api.state().modules.length, 2);
+    const n = fixture({ on: true, read: () => { throw Object.assign(Error('NRC 10'), { code: 0x10 }); } });
+    await n.apply(true); await n.advance(300000); eq(n.reads().length, 2);
+});
+test('0.6.10: one bus silent, the other refused by the gateway: asked again in 20 s, one retry pending', async () => {
+    let first = true;
+    const t = fixture({ on: true, read: (p) => {
+        if (!first) return modules(p);
+        if (p[1] === 2) first = false;
+        if (p[1] === 1) throw Object.assign(Error('no answer'), { code: 'timeout' });
+        throw Object.assign(Error('refused by the gateway'), { code: 0x25, gateway: true });
+    } });
+    await t.apply(true); eq(t.reads().length, 2);
+    await t.advance(21000); eq(t.reads().length, 4);
+    await t.advance(300000); eq(t.reads().length, 4);                // all answered: no second chain
+});
 test('unchanged enabled output stays deduplicated and renew still writes', async () => {
     const t = fixture({ on: true, read: modules }); await t.apply(true); await t.apply(false);
     eq(t.reads().length, 2); eq(t.writes().length, 2);

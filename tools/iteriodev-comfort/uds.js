@@ -45,16 +45,20 @@ function isStop(target, sid, d) {
 class Uds {
     constructor(hmi, log) { this.hmi = hmi; this.log = log || (() => {}); this.q = []; this.cur = null; }
 
-    /** ms: how long to wait for the answer (a probe of a unit the car may lack: shorter, the queue waits behind it) */
-    send(target, sid, data, ms, cleanup) {
+    /** ms: how long to wait for the answer (a probe of a unit the car may lack: shorter, the queue waits behind it);
+     * low: another tool's read (the ctl.sock relay) - after our own queued work */
+    send(target, sid, data, ms, cleanup, low) {
         return new Promise((res, rej) => {
-            const c = { target, sid, data: Array.from(data || []), ms, res, rej, cleanup: cleanup === true };
+            const c = { target, sid, data: Array.from(data || []), ms, res, rej, cleanup: cleanup === true, low: low === true };
             if (this.shuttingDown && !isStop(target, sid, c.data) && !c.cleanup) {
                 rej(new Error('service shutting down')); return;
             }
             // Keep the current request: gateway replies carry no request ID. Only
             // queued work is reordered, with FIFO order among multiple STOPs.
-            const next = isStop(target, sid, c.data) ? this.q.findIndex(x => !isStop(x.target, x.sid, x.data)) : -1;
+            // 0.6.11: our own work before the relay's reads (the cluster tool's boost, up to 5 a second, waited in front
+            // of every seat request); FIFO within each
+            const first = isStop(target, sid, c.data) ? (x) => !isStop(x.target, x.sid, x.data) : c.low ? null : (x) => x.low;
+            const next = first ? this.q.findIndex(first) : -1;
             if (next < 0) this.q.push(c); else this.q.splice(next, 0, c);
             this.pump();
         });
@@ -103,7 +107,7 @@ class Uds {
         if (svc !== SVC || ev !== EV || !this.cur) return;
         const r = parse(hex), c = this.cur;
         if (!r) return;
-        if (r.reject !== undefined) { this.finish(null, Object.assign(new Error('refused by the gateway'), { code: r.reject })); return; }
+        if (r.reject !== undefined) { this.finish(null, Object.assign(new Error(`refused by the gateway (${hex2(r.reject)})`), { code: r.reject, gateway: true })); return; }
         if (r.unit !== c.target) return;
         const u = r.uds;
         if (u[0] === 0x7f && u[1] === c.sid) {
@@ -151,6 +155,16 @@ if (require.main === module && process.argv.includes('--test')) {
             setImmediate(() => {
                 assert.deepStrictEqual(out, [[0x62, 0xf1, 0x50, 0x0f, 0x26, 0x80], 0x31]);
                 clearTimeout(u.timer);
+                // 0.6.11: the relay's reads (low) wait behind our own queued work; STOPs first, FIFO within each
+                const u2 = new Uds(() => new Promise(() => {})), k = (c) => `${c.target.toString(16)} ${c.sid.toString(16)} ${c.data.join(',')}`;
+                u2.send(0x12, 0x22, [0x42, 0x05], 5000, false, true);    // in flight
+                u2.send(0x12, 0x22, [0x42, 0x01], 5000, false, true);
+                u2.send(0x6e, 0x22, [0xd7, 0x02]);
+                u2.send(0x6e, 0x2e, [0xd7, 0x08, 0, 0, 0]);
+                u2.send(0x6e, 0x2e, [0xd7, 0x08, 0, 1, 100]);
+                u2.send(0x12, 0x22, [0x42, 0x02], 5000, false, true);
+                assert.deepStrictEqual(u2.q.map(k), ['6e 2e 215,8,0,0,0', '6e 22 215,2', '6e 2e 215,8,0,1,100', '12 22 66,1', '12 22 66,2']);
+                assert.strictEqual(k(u2.cur), '12 22 66,5');
                 console.log('uds ok');
             });
         });

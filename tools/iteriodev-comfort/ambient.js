@@ -6,6 +6,7 @@
  * request bytes out; comfort.js sends them.
  *   read   22 DA 5F (LIN 1) / 22 E3 D1 (LIN 2): 26 records of 10 bytes + 1: location, blue, green, red, brightness,
  *          white, short circuit, over-temperature, open load, internal fault; an empty slot has location FF.
+ *          0.6.8: a G20's BDC (330e, 2026-11-25) sends 11-byte records (one more byte at the end), 290 bytes in all.
  *          The BDC polls its LIN slaves first: 7F 22 78 (pending), the reply a few seconds later.
  *   write  2E DA 5E / 2E E3 D1 <NAD> <on 1> <brightness 0-100> <red> <green> <blue> <seconds 0-254>: NAD = the
  *          record's place (1-based). The module shows it for that long, then the car's own colour again. Colour
@@ -84,9 +85,9 @@ const kindOf = (loc) => (LOC[loc] ? LOC[loc].split('|')[0] : 'other');
 const FAULTS = ['short circuit', 'over-temperature', 'open load', 'internal fault'];   // record bytes 6-9
 /** a 22 DA5F / 22 E3D1 reply -> the modules fitted on that bus */
 function parse(uds, bus) {
-    const out = [];
-    for (let i = 3, nad = 1; i + 10 <= uds.length; i += 10, nad++) {
-        const r = uds.slice(i, i + 10);
+    const out = [], size = uds.length === 3 + 26 * 11 + 1 ? 11 : 10;
+    for (let i = 3, nad = 1; i + size <= uds.length; i += size, nad++) {
+        const r = uds.slice(i, i + size);
         if (r[0] === 0xff) continue;
         const base = zoneOf(r[0]), faults = FAULTS.filter((f, k) => r[6 + k]);
         out.push({ bus, nad, loc: r[0], base, kind: kindOf(r[0]), zone: base, name: nameOf(r[0]), rgb: [r[3], r[2], r[1]], bright: r[4],
@@ -198,6 +199,14 @@ if (require.main === module && process.argv.includes('--test')) {
     // 0.6.5: which fault (record bytes 6-9): a footwell record with open load
     const f = parse([0x62, 0xda, 0x5f, 0x03, 0x3c, 0x02, 0x00, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00], 'lin1')[0];
     assert.deepStrictEqual([f.name, f.fault, f.faults], ['Footwell passenger front', true, ['open load']]);
+    // 0.6.8: mgu-330e's LIN 2 reply (G20 BDC, 2026-11-25): 11-byte records, 12 modules, no faults
+    const g20 = '62e3d1' + ['15', '17', '13', '03', '01', '08', '07', '05', '0b', '21', '09', '02']
+        .map((loc, i) => loc + '0000fe' + (i === 2 || i === 4 ? '01' : '64') + '000000000000').join('') +
+        'ffffffff7f030707070703'.repeat(14) + '02';
+    const g = parse(Array.from(Buffer.from(g20, 'hex')), 'lin2');
+    assert.deepStrictEqual(g.map((m) => m.loc), [0x15, 0x17, 0x13, 0x03, 0x01, 0x08, 0x07, 0x05, 0x0b, 0x21, 0x09, 0x02]);
+    assert.deepStrictEqual([g[2].nad, g[2].bright, g[11].nad, g[11].name], [3, 1, 12, 'Footwell driver rear']);
+    assert.ok(g.every((m) => !m.fault && m.rgb[0] === 254), 'no faults, all red');
     // the write that turned the dash centre green on the car
     assert.deepStrictEqual(frame(mods[0], [0, 254, 0], 100, 5), [0xe3, 0xd1, 1, 1, 0x64, 0, 0xfe, 0, 5]);
     assert.deepStrictEqual(frame({ bus: 'lin1', nad: 1 }, [255, 300, -1], 150, 999), [0xda, 0x5e, 1, 1, 100, 0xfe, 0xfe, 0, 254]);

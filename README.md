@@ -153,6 +153,11 @@ slots are kept in `/var/opt/iteriodev-overlays/slots.json`.
 > and reads a light flagged faulty at the search once more 30 s after the lights come on, so a fault seen only while
 > the car was off clears — installed on the same M8. 0.6.6 (reads for other tools, below) is not car-tested yet. 0.6.7 fixes 0.6.4: a body module
 that did not answer at all at Comfort's start was taken for one without lights, so they were not looked for again.
+0.6.8–0.6.10: the light list of a G20's body controller (longer records) is read right, and the gateway refusing the
+first search no longer leaves the car without lights for the whole boot. 0.6.11 makes the seats dependable: a seat
+module that is still waking is asked again, nothing is stopped that never started, a move the car refuses (some cars:
+not with the car on) is not asked again while the control is held, and the seat comes back from Easy exit also when
+Comfort starts with the car already on. Not car-tested yet.
 
 Bowers & Wilkins speaker and tweeter lights are not controllable: they keep the car's own color (set it in the car's menu, or with the car's colors in the app). On some cars (an M8 tested) the dash lights are not reachable either.
 

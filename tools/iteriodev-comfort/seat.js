@@ -19,6 +19,13 @@
  * on after a stop (its speed x the stop's delay, learned from every stop) and corrects from standstill while that gets
  * it closer (TOL was 40 counts, no correction: easy exit came back a few cm off); a seat module that does not answer is
  * reported as such, a hall axis standing at 0x8000 counts when D700 says it has a sensor.
+ * 0.6.11 (owner 2026-11-30: "sometimes it moves, sometimes it does nothing"; customer M8 log 2026-11-19): a seat module
+ * waking up (car residing) missed the first request - the session's start got no answer, the STOPs after it the
+ * gateway's refusal and no answer, 6 s of queue for nothing; a press seconds later worked. Now the session start and the
+ * readings outside a move are asked again for up to WAKE_MS while still wanted, a move that never went out sends no
+ * STOP, a seat module's own refusal (M8 car on: NRC 22) is not asked again by every repeat of the held control, a write
+ * refused for its session enters the extended session again (it was refused until we idled 3 s), and a failed move is
+ * told to the app (failed: { seat, axis, why }, FAIL_MS).
  * Every move ends with STOP: at its target, at the end stop (the counter stands still), on a stop request, when its
  * holder stops asking (jog: the app repeats every 300 ms), after its time limit, and - the Gentleman moves only (user
  * 2026-11-08: a mistaken tap while driving with a front passenger) - as soon as the car is not parked. Hold-to-move
@@ -48,6 +55,10 @@ const LIMIT_MS = 25000, ROOM_REST_MS = 2500, PAUSE_MS = 1500, PAUSES = 3;
 const TRIES = 4, SETTLE_MS = 200, FAST_MS = 40;
 const PROBE_MS = 1500, REPROBE_MS = 20000;  // a probe's answer time (a unit the car lacks holds the queue), its rate
 const EXT_NRC = [0x7f, 0x7e, 0x31];        // a write refused in the default session: tried once more in the extended one
+// a waking seat module asked again this long in all (each try's answer time at most TRY_MS, uds.js's own); a failure shown
+const WAKE_MS = 8000, WAKE_GAP_MS = 500, TRY_MS = 3000, FAIL_MS = 6000;
+/** no answer, the gateway's refusal, the unit busy (21): worth asking again; any other NRC is the unit's own answer */
+const transient = (e) => e.code === 'timeout' || e.gateway === true || e.code === 0x21;
 
 /** 22 D702 reply -> { SLV: count, ... } for the axes this seat has (an axis it lacks reads 0x8000 or 0); cfg (D700): an
  * axis with a hall sensor standing at 0x8000 is a place too */
@@ -102,16 +113,39 @@ class Mover {
         this.rtt = 0;                                // a reading's time there and back (ms, averaged)
         this.lagMs = {};                             // per seat: how long a seat moves on after a stop is decided (learned)
         this.speed = {};                             // per 'seat axis': counts per ms at its last stop (learned)
+        this.failed = null;                          // { seat, axis, why, at }: the last move that failed (FAIL_MS)
+        this.retries = 0;                            // wakeSend()'s asks again (a reading with one: not its rtt)
         this.idle = setInterval(() => this.closeIdle(), 1000);
     }
 
-    async read(seat) {
-        const t = Date.now();
+    /** a request a seat module may miss while it wakes up (the car residing, customer M8 2026-11-19: the first one got
+     * no answer, the next the gateway's refusal, a press seconds later worked): asked again for up to WAKE_MS while
+     * gone() says no; without gone(), and the column (the BDC is awake whenever the car is used: its "no answer" is the
+     * column's, asked again it only held easy exit up): once */
+    async wakeSend(seat, sid, data, gone) {
+        const end = Date.now() + WAKE_MS, again = !!gone && seat !== 'wheel';
+        for (;;) {
+            // each try's answer time within what is left (review: 3 s a try ran on to ~11.5 s)
+            const ms = again ? Math.max(1000, Math.min(TRY_MS, end - Date.now())) : undefined;
+            try { return await this.uds.send(UNITS[seat], sid, data, ms); } catch (e) {
+                if (!again || !transient(e) || Date.now() + WAKE_GAP_MS >= end || gone()) throw e;
+                this.retries++;
+                this.log(`${seat}: ${e.message}, asked again`);
+                await sleep(WAKE_GAP_MS);
+                if (gone()) throw e;
+            }
+        }
+    }
+
+    /** where it is; asked again while its module wakes (not while this seat moves: no motor runs blind; quick: once) */
+    async read(seat, quick) {
+        const t = Date.now(), n = this.retries, h0 = this.haltAt;
+        const gone = quick || (this.motion && this.motion.seat === seat) ? undefined : () => this.haltAt !== h0;
         if (seat === 'wheel') {
-            this.wheel = parseWheel(await this.uds.send(UNITS.wheel, 0x22, [0xd0, 0x89]));
+            this.wheel = parseWheel(await this.wakeSend('wheel', 0x22, [0xd0, 0x89], gone));
             this.pos.wheel = this.wheel.pos;
-        } else this.pos[seat] = parseHall(await this.uds.send(UNITS[seat], 0x22, [0xd7, 0x02]), this.cfg[seat]);
-        this.rtt = this.rtt ? 0.8 * this.rtt + 0.2 * (Date.now() - t) : Date.now() - t;
+        } else this.pos[seat] = parseHall(await this.wakeSend(seat, 0x22, [0xd7, 0x02], gone), this.cfg[seat]);
+        if (this.retries === n) this.rtt = this.rtt ? 0.8 * this.rtt + 0.2 * (Date.now() - t) : Date.now() - t;
         this.changed();
         return this.pos[seat];
     }
@@ -163,9 +197,10 @@ class Mover {
         return this.hasWheel;
     }
 
-    async session(seat) {
+    /** gone: wakeSend()'s (a move: still wanted) */
+    async session(seat, gone) {
         if (!this.ext[seat]) return;
-        if (!this.sess[seat]) { await this.uds.send(UNITS[seat], 0x10, [0x03]); this.log(`${seat}: extended session`); }
+        if (!this.sess[seat]) { await this.wakeSend(seat, 0x10, [0x03], gone); this.log(`${seat}: extended session`); }
         this.sess[seat] = Date.now();
     }
     closeIdle() {
@@ -175,12 +210,14 @@ class Mover {
             this.uds.send(UNITS[seat], 0x10, [0x01]).catch((e) => this.log(`${seat}: default session: ${e.message}`));
         });
     }
-    /** a motor write; refused in the default session (the column): once more in the extended one, from then on there */
+    /** a motor write; refused for its session: once more in the extended one - the column from then on there, a seat
+     * module that fell back to its default session by itself entered again (0.6.11: every move was refused until 3 s idle) */
     async write(seat, data) {
         try { await this.uds.send(UNITS[seat], 0x2e, data); } catch (e) {
-            if (this.ext[seat] || EXT_NRC.indexOf(e.code) < 0) throw e;
+            if (e.gateway || EXT_NRC.indexOf(e.code) < 0) throw e;
+            this.log(`${seat}: ${e.message}${this.ext[seat] ? ', extended session again' : ' in the default session: extended'}`);
             this.ext[seat] = true;
-            this.log(`${seat}: ${e.message} in the default session: extended`);
+            delete this.sess[seat];
             await this.session(seat);
             await this.uds.send(UNITS[seat], 0x2e, data);
         }
@@ -215,9 +252,10 @@ class Mover {
         this.busy = true;
         this.motion = me;
         const t0 = Date.now(), hist = [];
-        let sent = 0;
+        let sent = 0, tried = false;
         try {
-            await this.session(seat);
+            // a waking seat module misses the session's start: asked again while this move is still wanted
+            await this.session(seat, () => !!me.why || (!!me.holder && Date.now() > me.holder.deadline));
             if (wheel) {                              // calibrated, and not at its softstop that way already
                 await this.read(seat);
                 if (this.wheel.norm !== 1) me.why = 'not calibrated';
@@ -230,9 +268,11 @@ class Mover {
                 if (!parked()) { me.why = 'not parked'; break; }
                 if (now - t0 > (o.limit || LIMIT_MS)) { me.why = 'time limit'; break; }
                 if (now - sent >= RESEND_MS) {
+                    tried = true;
                     await this.write(seat, wheel ? wheelMove(axis, dir) : move(axis, dir));
                     sent = now;
                     if (this.sess[seat]) this.sess[seat] = now;
+                    if (this.failed && this.failed.seat === seat) { this.failed = null; this.changed(); }   // it moves now
                 }
                 if (blind) {
                     const u = until(null, Date.now() - t0, 0);
@@ -255,17 +295,31 @@ class Mover {
                 await this.nap(o.fast ? Math.max(0, FAST_MS - (Date.now() - r0)) : TICK_MS);
             }
         } catch (e) {
-            me.why = 'error: ' + e.message;
+            // a stop / newer move during a retry keeps its reason (review: easy exit read a stopped column as failed, the
+            // seat went on)
+            if (!me.why) { me.why = 'error: ' + e.message; me.err = e; }
         } finally {
-            // held on at its end stop: the holder's next repeats (while the stops go out, too) do not push again (jog)
-            if (me.holder && me.why === 'end stop') this.blocked = { k: `${seat} ${axis} ${dir}`, at: Date.now() };
-            // handed over to the next move on this seat: one stop, the next one reads anyway; else twice and a reading
+            // held on at its end stop, or refused by the seat module itself (M8 with the car on: NRC 22 to every press):
+            // the holder's next repeats (while the stops go out, too) do not push or ask again until it is let go (jog)
+            const refused = !!me.err && typeof me.err.code === 'number' && !me.err.gateway && !transient(me.err);
+            if (me.holder && (me.why === 'end stop' || refused)) this.blocked = { k: `${seat} ${axis} ${dir}`, at: Date.now() };
+            if (me.err) {                             // told to the app for FAIL_MS (it did nothing, and why)
+                const f = this.failed = { seat, axis, why: me.why, at: Date.now() };
+                clearTimeout(this.failTimer);
+                this.failTimer = setTimeout(() => { if (this.failed === f) { this.failed = null; this.changed(); } }, FAIL_MS);
+                if (this.failTimer.unref) this.failTimer.unref();
+                this.changed();
+            }
+            // handed over to the next move on this seat: one stop (a second when it failed: the next move may never write,
+            // review), the next one reads anyway; else twice and a reading. No move went out from this one (the session
+            // did not start, let go while it woke): nothing of its own to stop (0.6.11: 2 STOPs to a sleeping module, 6 s)
             const handover = me.why === 'replaced' && this.next && this.next.seat === seat;
-            for (let i = 0; i < (handover ? 1 : 2); i++) await this.uds.send(UNITS[seat], 0x2e, wheel ? WHEEL_STOP : stop(axis)).catch(e => { this.stopFailures++; this.log('STOP unconfirmed: ' + e.message); });
+            let stops = !tried ? 0 : handover ? 1 : 2;
+            for (let i = 0; i < stops; i++) await this.uds.send(UNITS[seat], 0x2e, wheel ? WHEEL_STOP : stop(axis)).catch(e => { this.stopFailures++; this.log('STOP unconfirmed: ' + e.message); stops = 2; });
             if (this.motion === me) this.motion = null;
             this.busy = false;
             this.log(`${seat} ${axis} ${dir > 0 ? '+' : '-'}: ${me.why}`);
-            if (!blind && !handover && !o.fast) this.read(seat).catch(() => {});
+            if (!blind && !handover && !o.fast && tried) this.read(seat, true).catch(() => {});
         }
         return me.why;
     }
@@ -555,7 +609,66 @@ if (require.main === module && process.argv.includes('--test')) {
         const back2 = sz.v.SLV - 0x8040;
         console.log(`recall: off ${out1.toFixed(1)} / ${back1.toFixed(1)} counts (${moves1} move writes, lag ${Math.round(pm.lagMs.passenger)} ms); slow gateway ${back2.toFixed(1)} (${sz.moves.length} move writes)`);
         assert.ok(Math.abs(back2) <= 3 * TOL, `slow gateway: ${back2}`);
-        [mv, slow, pausing, only, both, none, deny, mid, qm, em, pm, sm].forEach((m) => clearInterval(m.idle));
+
+        // 0.6.11 (customer M8 2026-11-19, car residing): a waking seat module - the session's start gets no answer, then
+        // the gateway's refusal: asked again, the held control moves; no STOP before a move went out
+        const wl = [], ws = [];
+        let sleepy = 2;
+        const waking = new Mover({ send: (u, s, d) => {
+            ws.push([s].concat(d).map((x) => x.toString(16)).join(' '));
+            if (sleepy-- > 0) return Promise.reject(sleepy ? Object.assign(new Error('no answer'), { code: 'timeout' }) : Object.assign(new Error('refused by the gateway (25)'), { code: 0x25, gateway: true }));
+            return fake.send(u, s, d);
+        } }, () => true, (l) => wl.push(l));
+        st.SLV = 0x8028;
+        for (let i = 0; i < 8; i++) { waking.jog('passenger', 'SLV', 1); await sleep(300); }
+        waking.halt();
+        await sleep(400);
+        assert.ok(st.SLV > 0x8028 && wl.filter((l) => /asked again/.test(l)).length === 2 && wl.includes('passenger: extended session'), `${st.SLV.toString(16)} ${wl.join(' | ')}`);
+        assert.ok(!ws.slice(0, ws.indexOf('2e d7 8 0 1 64')).includes('2e d7 8 0 0 0') && ws.slice(0, 3).every((s) => s === '10 3'), ws.join(' | '));
+        // ... one that never answers: let go = asked no more, no STOP (nothing went out), the app told
+        const dl = [], dead = new Mover({ send: (u, s) => { dl.push(s); return Promise.reject(Object.assign(new Error('no answer'), { code: 'timeout' })); } }, () => true);
+        const dwhy = await dead.drive('passenger', 'SLV', 1, () => null, { holder: { deadline: Date.now() + 1200 } });
+        assert.ok(/no answer/.test(dwhy) && dl.length >= 2 && dl.length <= 4 && dl.every((s) => s === 0x10) && dead.failed.seat === 'passenger', `${dwhy} ${dl}`);
+        // ... stopped while it is asked again: 'stopped' stays (review: read as a failure, easy exit went on), nothing told
+        const hs = new Mover({ send: () => Promise.reject(Object.assign(new Error('no answer'), { code: 'timeout' })) }, () => true);
+        setTimeout(() => hs.halt(), 200);
+        assert.deepStrictEqual([await hs.drive('passenger', 'SLV', 1, () => null), hs.failed], ['stopped', null]);
+        // the column is asked once (its "no answer" is its own, the BDC awake)
+        const wq = [], wd = new Mover({ send: (u) => { wq.push(u); return Promise.reject(Object.assign(new Error('no answer'), { code: 'timeout' })); } }, () => true);
+        await wd.read('wheel').catch(() => {});
+        assert.strictEqual(wq.length, 1);
+        // a handed-over move's STOP that failed is sent again (the next move may never write one, review)
+        let failStop = 1;
+        const hl = [], hw = [], ho = new Mover({ send: (u, s, d) => {
+            if (s === 0x2e) hw.push(d.join(','));
+            return s === 0x2e && !d[3] && failStop-- > 0 ? Promise.reject(Object.assign(new Error('no answer'), { code: 'timeout' })) : fake.send(u, s, d);
+        } }, () => true, (l) => hl.push(l));
+        ho.jog('passenger', 'SLV', 1);
+        await sleep(600);
+        await ho.drive('passenger', 'SLV', -1, () => 'released');
+        const back = hw.indexOf('215,8,0,2,100');
+        assert.ok(hl.includes('passenger SLV +: replaced') && back > 0 && hw.slice(0, back).filter((w) => w === '215,8,0,0,0').length === 2, `${hw.join(' | ')} / ${hl.join(' | ')}`);
+        // a seat module's own refusal (M8 with the car on: NRC 22 to every press): asked once per hold, not by each repeat;
+        // told to the app; let go and pressed again: asked again
+        const rl = [], refusing = new Mover({ send: (u, s, d) => (s === 0x2e && d[3] ? nrc(0x22) : fake.send(u, s, d)) }, () => true, (l) => rl.push(l));
+        const nos = () => rl.filter((l) => /^passenger LNV -: error: NRC 22/.test(l)).length;
+        for (let i = 0; i < 6; i++) { refusing.jog('passenger', 'LNV', -1); await sleep(300); }
+        assert.deepStrictEqual([nos(), refusing.failed.axis, refusing.failed.why], [1, 'LNV', 'error: NRC 22'], rl.join(' | '));
+        refusing.halt();
+        refusing.jog('passenger', 'LNV', -1);
+        await sleep(300);
+        assert.strictEqual(nos(), 2, rl.join(' | '));
+        // a seat module that fell back to its default session (7F) while we took it for extended: entered again, it moves
+        let lost = true;
+        const xl = [], relost = new Mover({ send: (u, s, d) => {
+            if (s === 0x10) lost = d[0] !== 3;
+            return s === 0x2e && lost && d[3] ? nrc(0x7f) : fake.send(u, s, d);
+        } }, () => true, (l) => xl.push(l));
+        relost.sess.passenger = Date.now();
+        st.SLV = 0x8028;
+        assert.strictEqual(await relost.drive('passenger', 'SLV', 1, (p, ms) => (ms > 700 ? 'released' : null)), 'released', xl.join(' | '));
+        assert.ok(st.SLV > 0x8028 && xl.some((l) => /extended session again/.test(l)) && !relost.failed, xl.join(' | '));
+        [mv, slow, pausing, only, both, none, deny, mid, qm, em, pm, sm, waking, dead, hs, wd, ho, refusing, relost].forEach((m) => clearInterval(m.idle));
         console.log('seat ok');
         process.exit(0);
     })().catch((e) => { console.error(e); process.exit(1); });

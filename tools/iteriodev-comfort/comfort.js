@@ -62,7 +62,8 @@
  *   {op:'diag', id, target, sid, data:[bytes], ms}  (0.6.2, support: a UDS request through this service's own TASU
  *               session - a second session beside it restarted a head unit, 2026-11-19; diagAllowed(): any read
  *               22 to the BDC, the seats and the column, and only the self-reverting ambient writes 2E DA5E / E3D1)
- *               -> {diag:{id, ok, uds:'hex'} | {id, ok:false, error, code}}
+ *               -> {diag:{id, ok, uds:'hex'} | {id, ok:false, error, code}} (0.6.11: queued after the seats' requests)
+ * 0.6.11: state.seats.failed = {seat, axis, why, at} for 6 s after a move that failed (no answer, refused): the app says so
  * Data /var/opt/iteriodev-comfort/data.json { ambient, memories:{driver:[3], passenger:[3]}, room, exit:{driver, passenger},
  * pre:{driver, passenger}, out:{driver, passenger} (where our last easy exit move left it), settings } (0.3.x: exit / pre
  * the driver's alone, read as the driver's).
@@ -113,6 +114,7 @@ const carOn = (hex) => [7, 8, 10].indexOf(parseInt((hex || '').slice(10, 12), 16
 const COND = { 1: 'parked', 2: 'parked', 3: 'standby, nobody in the car', 5: 'residing', 7: 'test', 8: 'ready to drive', 10: 'driving', 12: 'ending ready to drive' };
 const IN_CAR = [5, 7, 8, 10, 12];
 const ON_SETTLE_MS = 2000;                                     // the way back on the car switching on: after this
+const STAND_WAIT_MS = 10000;                                   // the way back: a standing reading waited for this long
 const NEAR = 32;                                               // counts: a seat where our move left it (easy exit)
 // the log also in a file beside the data (0.6.0): the car's journal keeps only minutes; 256 KB, then one old file
 const LOG_FILE = path.join(path.dirname(DATA), 'comfort.log');
@@ -231,16 +233,20 @@ function main() {
     const parked = () => (fresh(car.speedAt) ? car.speed < STOP_SPEED : fresh(car.rpmAt) ? car.rpm < STOP_RPM : conditionStanding);
     const u16 = (k) => (hex) => { const v = parseInt((hex || '').slice(0, 4), 16); if (v >= 0 && v !== 0xffff) { car[k] = v; car[k + 'At'] = Date.now(); } };
     const speed = u16('speed'), rpm = u16('rpm');
-    // the front doors: their changes only (a state seen first - a restart with a door open - moves nothing)
+    // the front doors: their changes only (a state seen first - a restart with a door open - moves nothing out). 0.6.11
+    // (G20 report 2026-11-30: back in after a few minutes, engine on, the seat stayed out): the way back is looked at on a
+    // first state too - Comfort started (the head unit woke) with the car already on and the door shut never moved it back
     function door(hex) {
         SEATS.forEach((s) => {
             const v = parseInt((hex || '').substr(2 * DOOR_BYTE[s], 2), 16), was = car.door[s];
             if (v !== 0 && v !== 1) return;
             car.door[s] = v === 1;
-            if (was === null || was === car.door[s]) return;
-            log(`${s} door ${car.door[s] ? 'open' : 'closed'}`);
-            if (car.door[s]) easyExit(s, false);
-            back(s);
+            if (was === car.door[s]) return;
+            if (was !== null) {
+                log(`${s} door ${car.door[s] ? 'open' : 'closed'}`);
+                if (car.door[s]) easyExit(s, false);
+            }
+            back(s, was === null);                    // a first state: our start, the car may just have switched on
         });
     }
     // who sits in the front seats (SeatInformation: ArrayD = u32 byte length, then per seat its absolute and relative
@@ -295,7 +301,7 @@ function main() {
     }
 
     /* ---- ambient ---- */
-    let mods = null, oem = {}, lit = false, writing = false, again = false, litAt = 0, missedAt = 0;
+    let mods = null, oem = {}, lit = false, writing = false, again = false, litAt = 0, missedAt = 0, retryTimer = null;
     // 0.6.5 (customer M8 2026-11-20): a light can report a fault while the car is off (both front footwells "faulty" all
     // boot, clean when read later): a fault from the search is read again once, FAULT_MS after the lights are on
     const FAULT_MS = 30000;
@@ -319,29 +325,35 @@ function main() {
     async function discover() {
         if (shuttingDown) return;
         const found = [];
-        let missed = 0;
+        let missed = 0, refused = 0;
         for (const b of amb.BUSES) {
             // 0.6.3 (customer M8 2026-11-19): a bus read can take ~9 s (pending) and end in a refusal (7F 22 10: no
             // layering lights on that bus) - waited for, so the BDC is free for the writes after it (the 3 s timeout
             // left it busy: the first writes went unanswered, every 20 s); a refusal is an answer, not asked again
             // 0.6.7 (customer M8 2026-11-21): uds.js's timeout carries code 'timeout' - it is no answer, not a refusal
             // (0.6.4-0.6.6 counted it as "none": 0 modules for the whole boot, never looked for again)
+            // 0.6.9 (330e 2026-11-25): the gateway's own refusal (TASU, code 0x25) at the start is not the BDC saying no:
+            // it left both buses "none" all boot; asked again like no answer, after 60 s
             try { found.push.apply(found, amb.parse(await diag.send(amb.BDC, 0x22, b.read, READ_MS), b.name)); } catch (e) {
-                const silent = e.code === undefined || e.code === 'timeout';
+                const silent = e.code === undefined || e.code === 'timeout' || e.gateway === true;
                 if (silent) missed++;
+                if (e.gateway === true) refused++;
                 log(`ambient ${b.name}: ${silent ? e.message : `none (${e.message})`}`);
             }
         }
         // the car's own brightness, before ours: a module's first reading only (renewals read our own back)
         found.forEach((m) => { if (m.bright && oem[amb.key(m)] === undefined) oem[amb.key(m)] = m.bright; });
         missedAt = missed ? Date.now() : 0;
-        // a bus that did not answer (the BDC busy right after a start, mgu-m4 2026-11-07): asked again in 20 s
-        if (missed) setTimeout(() => {
+        // a bus that did not answer (the BDC busy right after a start, mgu-m4 2026-11-07): asked again in 20 s; only
+        // gateway refusals: in 60 s. 0.6.10: one retry pending at a time (a later search replaces it)
+        clearTimeout(retryTimer); retryTimer = null;
+        if (missed) retryTimer = setTimeout(() => {
+            retryTimer = null;
             const set = amb.effective(data.ambient, car.mode);
             // Keep known modules for OEM release when OFF; rediscover only a wanted override.
             if (set.on && car.ambientOn === true && inCar()) mods = null;
             light(true);
-        }, 20000);
+        }, refused === missed ? 60000 : 20000);
         mods = amb.split(found);                     // a zone with two kinds of light (line above, decor below): two parts
         log(`ambient: ${mods.length} modules: ${mods.map((m) => `${m.bus}.${m.nad} ${m.name} (${m.zone})`).join(', ')}`);
         const bad = mods.filter((m) => m.fault);
@@ -475,11 +487,20 @@ function main() {
     // dropped, not driven back to (it came back later, at a car start); stood short: kept for the next try
     function easyBack(s, wait) {
         if (!data.pre[s]) return;
-        if (!parked()) { log(`easy exit ${s} back: the car is not standing`); return; }
         auto(s, 'back', async () => {
             const h0 = Date.now();
             if (wait) await new Promise((r) => setTimeout(r, wait));
+            // 0.6.11: just after the car switches on or the head unit wakes there may be no speed reading yet - waited for
+            // (STAND_WAIT_MS), not given up at once (the door shut / car on came only once: the seat stayed out). A fresh
+            // reading that says moving ends it (review: no seat move at the next stop in traffic)
+            for (const t = Date.now(); !parked() && !fresh(car.speedAt) && !fresh(car.rpmAt) && Date.now() - t <= STAND_WAIT_MS;) {
+                if (mover.haltAt >= h0) return 'stopped';
+                await new Promise((r) => setTimeout(r, 500));
+            }
             if (mover.haltAt >= h0) return 'stopped';
+            if (!parked()) return 'the car is not standing';
+            // still wanted after the waits: the door shut, the car on, no child seat reported meanwhile (review)
+            if (!ready[s]) return 'no longer wanted';
             if (!near(await mover.read(s), lastOut(s))) { data.pre[s] = null; save(data); push(); return 'moved since: stays'; }
             const r = await seatTo(s, data.pre[s], false, true);
             if (r === 'done') data.pre[s] = null;
@@ -509,7 +530,7 @@ function main() {
         seats: { pos: mover.pos, moving: mover.motion ? { seat: mover.motion.seat, axis: mover.motion.axis } : null, job: busyJob,
             jobSeat, memories: data.memories, roomOut: !!data.room, wheel: mover.hasWheel === true,
             axes: per((s) => mover.axes(s)), hall: per((s) => mover.axes(s).some((a) => mover.hall(s, a))), found: mover.found,
-            exit: per((s) => !!data.exit[s]), pre: per((s) => !!data.pre[s]) },
+            exit: per((s) => !!data.exit[s]), pre: per((s) => !!data.pre[s]), failed: mover.failed },
         settings: data.settings } });
     let pushTimer = null;
     function push() {                                 // coalesced: a move pushes every counter read
@@ -524,7 +545,7 @@ function main() {
         if (q.op === 'diag') {
             if (!diagAllowed(q)) { c.write(JSON.stringify({ diag: { id: q.id, ok: false, error: 'not allowed' } }) + '\n'); return; }
             const ms = Math.min(20000, Math.max(1000, q.ms | 0 || 5000)), what = `${q.target.toString(16)} ${q.sid.toString(16)} ${Buffer.from(q.data).toString('hex')}`;
-            diag.send(q.target, q.sid, q.data, ms).then((u) => {
+            diag.send(q.target, q.sid, q.data, ms, false, true).then((u) => {   // 0.6.11: after our own (seat) work
                 if (q.sid !== 0x22) log(`diag ${what}: ${Buffer.from(u).toString('hex')}`);   // 0.6.6: reads (boost: 1-2 a second) not logged
                 c.write(JSON.stringify({ diag: { id: q.id, ok: true, uds: Buffer.from(u).toString('hex') } }) + '\n');
             }, (e) => {
@@ -629,8 +650,9 @@ if (process.argv.includes('--test')) {
     const assert = require('assert'), ok = (target, sid, data) => diagAllowed({ target, sid, data });
     assert(ok(0x40, 0x22, [0xda, 0x5f]) && ok(0x40, 0x22, [0xe3, 0xd1]) && ok(0x6e, 0x22, [0xd7, 0x02]), 'diag: reads');
     assert(ok(0x40, 0x2e, [0xda, 0x5e, 15, 1, 100, 254, 0, 0, 10]) && ok(0x40, 0x2e, [0xe3, 0xd1, 1, 0, 0, 0, 0, 0, 0]), 'diag: ambient writes');
-    assert(!ok(0x40, 0x2e, [0xd3, 0x5d, 1]) && !ok(0x6e, 0x2e, [0xd7, 0x08, 0, 1, 0]) && !ok(0x40, 0x31, [1, 0xa5, 0xf1]) && !ok(0x12, 0x22, [0xf1, 0x50]),
-        'diag: no other writes, routines or units');
+    // (0.6.6: any unit's read is allowed, test-diag-allowed.js)
+    assert(!ok(0x40, 0x2e, [0xd3, 0x5d, 1]) && !ok(0x6e, 0x2e, [0xd7, 0x08, 0, 1, 0]) && !ok(0x40, 0x31, [1, 0xa5, 0xf1]) && ok(0x12, 0x22, [0xf1, 0x50]),
+        'diag: no other writes or routines');
     assert(!ok(0x40, 0x22, [0xda]) && !ok(0x40, 0x22, [0xda, 256]) && !diagAllowed({ target: 0x40, sid: 0x22, data: 'da5f' }), 'diag: bad data');
     console.log('comfort ok');
 } else main();
