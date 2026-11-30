@@ -64,6 +64,8 @@
  *               22 to the BDC, the seats and the column, and only the self-reverting ambient writes 2E DA5E / E3D1)
  *               -> {diag:{id, ok, uds:'hex'} | {id, ok:false, error, code}} (0.6.11: queued after the seats' requests)
  * 0.6.11: state.seats.failed = {seat, axis, why, at} for 6 s after a move that failed (no answer, refused): the app says so
+ * 0.6.12 (customer G20 2026-11-30: a retrofitted console light stayed in the car's colour): the ambient colour also to
+ *   every light of a bus at once (NAD 0, ambient.js), a busy light read (7F 22 21) asked again
  * Data /var/opt/iteriodev-comfort/data.json { ambient, memories:{driver:[3], passenger:[3]}, room, exit:{driver, passenger},
  * pre:{driver, passenger}, out:{driver, passenger} (where our last easy exit move left it), settings } (0.3.x: exit / pre
  * the driver's alone, read as the driver's).
@@ -304,7 +306,8 @@ function main() {
     let mods = null, oem = {}, lit = false, writing = false, again = false, litAt = 0, missedAt = 0, retryTimer = null;
     // 0.6.5 (customer M8 2026-11-20): a light can report a fault while the car is off (both front footwells "faulty" all
     // boot, clean when read later): a fault from the search is read again once, FAULT_MS after the lights are on
-    const FAULT_MS = 30000;
+    const FAULT_MS = 30000, BUSY_TRIES = 3, BUSY_MS = 2000;
+    const noAll = {}, allFails = {}, NO_ALL = [0x11, 0x12, 0x13, 0x31];   // 0.6.12: a bus whose BDC refused the write to every light (NAD 0)
     let faultChecked = true, faultTimer = null;
     async function recheckFaults() {
         faultTimer = null;
@@ -334,11 +337,17 @@ function main() {
             // (0.6.4-0.6.6 counted it as "none": 0 modules for the whole boot, never looked for again)
             // 0.6.9 (330e 2026-11-25): the gateway's own refusal (TASU, code 0x25) at the start is not the BDC saying no:
             // it left both buses "none" all boot; asked again like no answer, after 60 s
-            try { found.push.apply(found, amb.parse(await diag.send(amb.BDC, 0x22, b.read, READ_MS), b.name)); } catch (e) {
-                const silent = e.code === undefined || e.code === 'timeout' || e.gateway === true;
-                if (silent) missed++;
-                if (e.gateway === true) refused++;
-                log(`ambient ${b.name}: ${silent ? e.message : `none (${e.message})`}`);
+            // 0.6.12: busy (7F 22 21) is no answer either: up to BUSY_TRIES reads BUSY_MS apart, then as missed
+            for (let t = 1; ; t++) {
+                try { found.push.apply(found, amb.parse(await diag.send(amb.BDC, 0x22, b.read, READ_MS), b.name)); break; } catch (e) {
+                    const busy = e.code === 0x21 && e.gateway !== true;
+                    if (busy && t < BUSY_TRIES && !shuttingDown) { await new Promise((r) => setTimeout(r, BUSY_MS)); continue; }
+                    const silent = e.code === undefined || e.code === 'timeout' || e.gateway === true || busy;
+                    if (silent) missed++;
+                    if (e.gateway === true) refused++;
+                    log(`ambient ${b.name}: ${silent ? e.message : `none (${e.message})`}`);
+                    break;
+                }
             }
         }
         // the car's own brightness, before ours: a module's first reading only (renewals read our own back)
@@ -395,10 +404,31 @@ function main() {
                 set = amb.effective(data.ambient, car.mode); want = set.on && car.ambientOn === true && inCar();
                 const all = force; force = false;
                 if (!want && !lit) break;
-                for (const x of amb.plan(mods, want ? set : amb.settings(set, { on: false }), oem)) {
-                    const b = x.off ? amb.release(x.m) : amb.frame(x.m, x.rgb, x.bright), k = amb.key(x.m), h = b.join(',');
-                    if (!all && sent[k] === h) continue;
-                    try { await diag.send(amb.BDC, 0x2e, b); sent[k] = h; } catch (e) { log(`ambient ${k}: ${e.message}`); }
+                // 0.6.12: every light of a bus first (NAD 0, also lights the BDC does not list; only a bus whose listed
+                // lights all have the main colour, ambient.js toAll); once that was tried, each listed light of the bus gets its own write again - the ones that
+                // differ from it (the car's own lower brightness) right after it, so they show it the shortest time
+                const use = want ? set : amb.settings(set, { on: false }), every = {}, first = {};
+                const items = amb.toAll(mods, use, oem).concat(amb.plan(mods, use, oem)).map((x) => {
+                    const b = x.off ? amb.release(x.m) : amb.frame(x.m, x.rgb, x.bright);
+                    return { bus: x.m.bus, nad0: x.m.nad === 0, b, k: amb.key(x.m), h: b.join(','), tail: b.slice(3).join(',') };
+                });
+                items.forEach((i) => { if (i.nad0) first[i.bus] = i.tail; });
+                // a bus without it now (zones of their own): written in full again once it comes back
+                amb.BUSES.forEach((b) => { if (first[b.name] === undefined) delete sent[b.name + '.0']; });
+                const differs = (i) => !i.nad0 && first[i.bus] !== undefined && i.tail !== first[i.bus];
+                const order = items.filter((i) => i.nad0).concat(items.filter(differs), items.filter((i) => !i.nad0 && !differs(i)));
+                for (const i of order) {
+                    if (i.nad0 && noAll[i.bus]) continue;
+                    if (!all && !every[i.bus] && sent[i.k] === i.h) continue;
+                    if (i.nad0) every[i.bus] = true;          // tried: the BDC may have taken it without an answer
+                    try { await diag.send(amb.BDC, 0x2e, i.b); sent[i.k] = i.h; if (i.nad0) allFails[i.bus] = 0; } catch (e) {
+                        delete sent[i.k];                     // what it shows now is unknown: written again next round
+                        // the BDC's lasting refusal (not supported / out of range) or 3 failures in a row: this bus one
+                        // light at a time, this boot
+                        if (i.nad0) allFails[i.bus] = (allFails[i.bus] || 0) + 1;
+                        if (i.nad0 && ((NO_ALL.indexOf(e.code) >= 0 && e.gateway !== true) || allFails[i.bus] >= 3)) noAll[i.bus] = true;
+                        log(`ambient ${i.k}: ${e.message}${i.nad0 && noAll[i.bus] ? ' - each light on its own only' : ''}`);
+                    }
                 }
                 if (all || want !== lit) litAt = Date.now();   // the last round that wrote every module
                 lit = want;
@@ -633,10 +663,14 @@ function main() {
             // Drain active ambient work too before releasing its owned output.
             while (mover.busy || mover.next || busyJob || autoRun || writing) await new Promise(r => setTimeout(r, 20));
             const failed = mover.stopFailures > failures;
+            // 0.6.12: the listed lights, then every light of a bus (NAD 0; its failure only logged)
             if (lit && mods) await Promise.all(mods.map(m =>
                 diag.send(amb.BDC, 0x2e, amb.release(m), undefined, true).catch(e => {
                     log('shutdown ambient release: ' + e.message); throw e;
-                })));
+                })).concat(mods.map(m => m.bus).filter((b, i, a) => a.indexOf(b) === i && !noAll[b]).map(bus =>
+                diag.send(amb.BDC, 0x2e, amb.release({ bus, nad: 0 }), undefined, true).catch(e => {
+                    log('shutdown ambient release (every light): ' + e.message);
+                }))));
             end(failed ? 'motor STOP response unconfirmed' : 'cleanup complete (not physical stop proof)', failed ? 1 : 0);
         })().catch(e => end('cleanup unconfirmed: ' + e.message, 1));
     }

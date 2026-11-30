@@ -15,7 +15,7 @@ function fixture(options) {
     const timers = [], calls = [], logs = [], module = { exports: {} };
     const data = { ambient: ambient.settings(null, { on: options.on === undefined ? false : options.on, rgb: [7, 8, 9], bright: 50 }) };
     const car = { mode: 1, ambientOn: true };
-    const state = { inside: true, read: options.read };
+    const state = { inside: true, read: options.read, write: options.write };
     const buses = [{ name: 'lin1', read: [1, 1] }, { name: 'lin2', read: [1, 2] }];
     const context = { module, shuttingDown: false, READ_MS: 15000, Date: class extends Date { static now() { return now; } }, data, car,
         setTimeout: (fn, ms) => { const t = { fn, at: now + ms, id: ++sequence, active: true }; timers.push(t); return t; },
@@ -23,7 +23,7 @@ function fixture(options) {
         inCar: () => state.inside, push: () => {}, save: () => {}, log: line => logs.push(line),
         diag: { send: async (unit, sid, payload) => {
             calls.push({ unit, sid, payload: Array.from(payload), at: now });
-            if (sid !== 0x22) return [];
+            if (sid !== 0x22) return state.write ? state.write(Array.from(payload)) : [];
             if (state.read) return state.read(payload);
             throw Object.assign(Error('no answer'), { code: 'timeout' });   // as uds.js's timeout
         } },
@@ -32,9 +32,11 @@ function fixture(options) {
             parse: modules => modules, split: modules => modules,
             key: m => m.bus + '.' + m.nad,
             plan: (modules, settings) => modules.map(m => ({ m, off: !settings.on, rgb: settings.rgb, bright: settings.bright })),
-            release: m => [m.nad, 0, 0], frame: (m, rgb, bright) => [m.nad, rgb[0], bright]
+            release: m => [m.nad, 0, 0], frame: (m, rgb, bright) => [m.nad, rgb[0], bright], toAll: () => []
         }
     };
+    // 0.6.12: the real writes (all lights NAD 0, then each listed one) over the fake reads
+    if (options.real) ['plan', 'toAll', 'frame', 'release', 'key'].forEach(f => { context.amb[f] = ambient[f]; });
     vm.runInNewContext(service.slice(start, end) + '\nmodule.exports = { light, lightSoon, state: () => ({ lit, writing, force, modules: mods, oem }) };', context, { filename: source });
     const advance = async ms => {
         await flush(); const until = now + ms;
@@ -171,6 +173,75 @@ test('unchanged enabled output stays deduplicated and renew still writes', async
     const t = fixture({ on: true, read: modules }); await t.apply(true); await t.apply(false);
     eq(t.reads().length, 2); eq(t.writes().length, 2);
     await t.apply(true); eq(t.reads().length, 2); eq(t.writes().length, 4);
+});
+// 0.6.12 (customer G20 2026-11-30: a retrofitted console light, not in the BDC's list, stayed in the car's colour)
+const nads = t => t.writes().map(c => `${c.payload[0] === 0xda ? 'lin1' : 'lin2'}.${c.payload[2]}`);
+test('0.6.12: every light of a bus first (NAD 0), then each listed one; unchanged: nothing', async () => {
+    const t = fixture({ on: true, read: modules, real: true }); await t.apply(true);
+    eq(nads(t), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);
+    eq(t.writes()[0].payload, [0xda, 0x5e, 0, 1, 15, 7, 8, 9, 254]);    // the main colour at the listed light's 30 x 50 %
+    await t.apply(false); eq(t.writes().length, 4);
+    t.data.ambient.rgb = [1, 2, 3]; await t.apply(false); eq(nads(t).slice(4), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);
+    await t.apply(true); eq(nads(t).slice(8), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);   // the renewal: all
+    // review: zones of their own - no all-lights write (a renewal would flash the main colour over them), back: in full
+    t.data.ambient.zones = { front: { rgb: [5, 5, 5] } }; await t.apply(false); eq(nads(t).slice(12), ['lin1.1', 'lin2.2']);
+    await t.apply(true); eq(nads(t).slice(14), ['lin1.1', 'lin2.2']);
+    t.data.ambient.zones = {}; await t.apply(false); eq(nads(t).slice(16), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);
+    // re-review: a zone this car has no light in changes nothing, the all-lights write stays
+    t.data.ambient.zones = { roof: { rgb: [5, 5, 5] } }; await t.apply(true); eq(nads(t).slice(20), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);
+});
+test('0.6.12 re-review: an all-lights write failing 3 times in a row: that bus one light at a time', async () => {
+    const t = fixture({ on: true, read: modules, real: true, write: p => { if (p[2] === 0 && p[0] === 0xda) throw Object.assign(Error('NRC 22'), { code: 0x22 }); return []; } });
+    for (let i = 0; i < 3; i++) await t.apply(i === 0);
+    eq(nads(t).filter(x => x === 'lin1.0').length, 3); eq(t.logs.filter(x => /each light on its own only/.test(x)).length, 1);
+    const n = t.writes().length; await t.apply(true); eq(nads(t).slice(n), ['lin2.0', 'lin1.1', 'lin2.2']);
+});
+test('0.6.12 review: a light the car keeps dimmer is written right after the all-lights write', async () => {
+    const t = fixture({ on: true, real: true, read: p => p[1] === 1 ? [{ bus: 'lin1', nad: 1, zone: 'front', bright: 80 }, { bus: 'lin1', nad: 2, zone: 'front', bright: 30 }, { bus: 'lin1', nad: 3, zone: 'front', bright: 80 }] : [] });
+    await t.apply(true); eq(nads(t), ['lin1.0', 'lin1.2', 'lin1.1', 'lin1.3']); eq(t.writes().map(c => c.payload[4]), [40, 15, 40, 40]);
+});
+test('0.6.12 review: a busy all-lights write is tried again; a light whose own write failed is written again', async () => {
+    let busy = 1, lost = 1;
+    const t = fixture({ on: true, read: modules, real: true, write: p => {
+        if (p[2] === 0 && p[0] === 0xda && busy-- > 0) throw Object.assign(Error('NRC 22'), { code: 0x22 });
+        if (p[2] === 2 && lost-- > 0) throw Object.assign(Error('no answer'), { code: 'timeout' });
+        return [];
+    } });
+    await t.apply(true); eq(nads(t), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);
+    await t.apply(false); eq(nads(t).slice(4), ['lin1.0', 'lin1.1', 'lin2.2']);   // lin1 all again (+ its light), lin2.2 again
+    await t.apply(false); eq(t.writes().length, 7);
+    await t.apply(true); eq(nads(t).slice(7), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);   // not "each on its own"
+});
+test('0.6.12: a zone change after a missed all-lights write still rewrites only what changed', async () => {
+    let fail = true;
+    const t = fixture({ on: true, read: modules, real: true, write: p => { if (p[2] === 0 && p[0] === 0xda && fail) throw Object.assign(Error('no answer'), { code: 'timeout' }); return []; } });
+    await t.apply(true); eq(nads(t), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);
+    fail = false; await t.apply(false); eq(nads(t).slice(4), ['lin1.0', 'lin1.1']);   // the missed one again, then its bus's light
+});
+test('0.6.12: the BDC refusing the all-lights write: that bus one light at a time, the gateway refusing: asked again', async () => {
+    const t = fixture({ on: true, read: modules, real: true, write: p => {
+        if (p[2] === 0 && p[0] === 0xda) throw Object.assign(Error('NRC 31'), { code: 0x31 });
+        if (p[2] === 0 && p[0] === 0xe3) throw Object.assign(Error('refused by the gateway (25)'), { code: 0x25, gateway: true });
+        return [];
+    } });
+    await t.apply(true); eq(nads(t), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']);
+    eq(t.logs.filter(x => /each light on its own only/.test(x)).length, 1);
+    await t.apply(true); eq(nads(t).slice(4), ['lin2.0', 'lin1.1', 'lin2.2']);
+});
+test('0.6.12: switched off: every light handed back too (NAD 0 first)', async () => {
+    const t = fixture({ on: true, read: modules, real: true }); await t.apply(true); t.data.ambient.on = false; await t.apply(true);
+    eq(nads(t).slice(4), ['lin1.0', 'lin2.0', 'lin1.1', 'lin2.2']); eq(t.writes().slice(4).every(c => c.payload.slice(3).every(v => v === 0)), true);
+    eq(t.api.state().lit, false);
+});
+test('0.6.12: a busy light read is asked again 2 s later, at most 3 times, then as no answer', async () => {
+    let busy = 2;
+    const a = fixture({ on: true, read: p => { if (p[1] === 1 && busy-- > 0) throw Object.assign(Error('NRC 21'), { code: 0x21 }); return modules(p); } });
+    const pa = a.api.light(true); await a.advance(1000); eq(a.reads().length, 1); await a.advance(5000); await pa;
+    eq(a.reads().map(c => c.payload[1]), [1, 1, 1, 2]); eq(a.api.state().modules.length, 2);
+    const b = fixture({ on: true, read: p => { if (p[1] === 1) throw Object.assign(Error('NRC 21'), { code: 0x21 }); return modules(p); } });
+    const pb = b.api.light(true); await b.advance(6000); await pb;
+    eq(b.reads().map(c => c.payload[1]), [1, 1, 1, 2]); eq(b.logs.some(x => /ambient lin1: NRC 21/.test(x)), true);
+    await b.advance(26000); eq(b.reads().length, 8);                 // missed: the 20 s search again (3 + 1)
 });
 (async () => {
     const results = [];

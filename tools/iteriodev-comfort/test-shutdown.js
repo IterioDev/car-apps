@@ -8,21 +8,21 @@ const watch=setTimeout(()=>{console.error('shutdown test did not settle');proces
 const start=service.indexOf('    function shutdown() {');
 const snippet=service.slice(start>=0?start:service.indexOf("    process.on('SIGTERM'"),service.indexOf('    log(`comfort:'));
 async function stopping(fail,ambient,deadlineOnly,delayedAmbient,wheel){
- const events=[],timers=[],acks=[],module={exports:{}};let exited=null,kills=0,handler,haltCalls=0,release;
+ const events=[],timers=[],acks=[],module={exports:{}};let exited=null,kills=0,handler,haltCalls=0,release=[],sent=[];
  const timer=(fn,ms)=>{const t={fn,ms,active:true};timers.push(t);return t;};
  vm.runInNewContext(fs.readFileSync(path.join(root,'seat.js'),'utf8'),{module,require:()=>{throw Error('unexpected import');},Buffer,process:{argv:[]},console,setInterval:()=>1,setTimeout:timer,clearTimeout:t=>{if(t)t.active=false;}});
  const m=new module.exports.Mover({send:(target,sid,data)=>{eq(target,wheel?0x40:0x6d);eq(Array.from(data),wheel?[0xd0,0x72,0,0]:[0xd7,8,0,0,0]);return new Promise((resolve,reject)=>{events.push('STOP');acks.push(()=>{events.push('reply');if(fail)reject(Error('test failure'));else resolve([0x6e]);});});}},()=>true,()=>{});
  m.hall=()=>false;m.session=async()=>{};m.write=async()=>events.push('motor');const halt=m.halt.bind(m);m.halt=()=>{haltCalls++;halt();};
  if(wheel)m.read=async()=>{m.wheel={norm:1,soft:{LEN:{1:false}},moving:true};return {LEN:10};};
  const move=m.drive(wheel?'wheel':'driver',wheel?'LEN':'SLV',1,()=>null,{});await ticks();eq(m.busy,true);
- const ctx={shuttingDown:false,transportClosed:false,busy:null,queue:[],lowQueue:[],SEATS:['driver','passenger'],want:{driver:{},passenger:{}},SHUTDOWN_LIMIT_MS:20000,mover:m,busyJob:null,autoRun:false,writing:!!delayedAmbient,lightTimer:null,saveTimer:null,busyTimer:null,data:{},save:()=>{},log:x=>events.push(x),diag:{beginShutdown:()=>events.push('gate'),send:()=>{events.push('ambient release');return delayedAmbient?new Promise(r=>{release=r;}):Promise.resolve();}},lit:ambient,mods:ambient?[{}]:null,amb:{BDC:64,release:()=>[]},child:{kill:()=>{kills++;}},process:{on:(n,f)=>{handler=f;},exit:c=>{exited=c;}},setTimeout:timer,clearTimeout:t=>{if(t)t.active=false;}};
+ const ctx={shuttingDown:false,transportClosed:false,busy:null,queue:[],lowQueue:[],SEATS:['driver','passenger'],want:{driver:{},passenger:{}},SHUTDOWN_LIMIT_MS:20000,mover:m,busyJob:null,autoRun:false,writing:!!delayedAmbient,lightTimer:null,saveTimer:null,busyTimer:null,data:{},save:()=>{},log:x=>events.push(x),diag:{beginShutdown:()=>events.push('gate'),send:(u,sid,b)=>{events.push('ambient release');sent.push(b.join());return delayedAmbient?new Promise(r=>{release.push(r);}):Promise.resolve();}},lit:ambient,mods:ambient?[{bus:'lin1',nad:3}]:null,noAll:{},amb:{BDC:64,release:m=>[m.bus,m.nad]},child:{kill:()=>{kills++;}},process:{on:(n,f)=>{handler=f;},exit:c=>{exited=c;}},setTimeout:timer,clearTimeout:t=>{if(t)t.active=false;}};
  vm.runInNewContext(snippet,ctx);handler();handler();await ticks();eq(kills,0);eq(haltCalls,1);eq(ctx.want.driver,null);eq(ctx.want.passenger,null);eq(acks.length,1);
  if(deadlineOnly){timers.find(t=>t.ms===20000).fn();eq(exited,1);eq(kills,1);ok(events.some(x=>x.includes('deadline')));return;}
  acks.shift()();await ticks();eq(kills,0);eq(acks.length,1);acks.shift()();await move;await ticks();
  if(delayedAmbient){eq(events.includes('ambient release'),false);ctx.writing=false;}
  const poll=timers.find(t=>t.ms===20&&t.active);ok(poll);poll.fn();await ticks();
- if(delayedAmbient){eq(kills,0);ok(release);release();await ticks();}
- eq(kills,1);eq(exited,fail?1:0);eq(events.includes('ambient release'),ambient);eq(ctx.transportClosed,true);eq(m.stopFailures,fail?2:0);
+ if(delayedAmbient){eq(kills,0);ok(release.length===2);release.forEach(r=>r());await ticks();}
+ eq(kills,1);eq(exited,fail?1:0);eq(events.includes('ambient release'),ambient);eq(sent,ambient?['lin1,3','lin1,0']:[]);eq(ctx.transportClosed,true);eq(m.stopFailures,fail?2:0);
 }
 async function transport(){
  const U=require(path.join(root,'uds')),wire=[],u=new U.Uds((l,low,cleanup)=>{wire.push({l,cleanup});return Promise.resolve('ok');});u.arm=()=>{};

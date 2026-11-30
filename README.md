@@ -157,7 +157,9 @@ that did not answer at all at Comfort's start was taken for one without lights, 
 first search no longer leaves the car without lights for the whole boot. 0.6.11 makes the seats dependable: a seat
 module that is still waking is asked again, nothing is stopped that never started, a move the car refuses (some cars:
 not with the car on) is not asked again while the control is held, and the seat comes back from Easy exit also when
-Comfort starts with the car already on. Not car-tested yet.
+Comfort starts with the car already on. 0.6.12 also sends the color to every light of a bus at once (where its lights have the
+main color, no zone colors), so lights the body controller leaves out of its list (a retrofitted console light, for example) take it too, and a light search that
+comes back busy is asked again. Not car-tested yet.
 
 Bowers & Wilkins speaker and tweeter lights are not controllable: they keep the car's own color (set it in the car's menu, or with the car's colors in the app). On some cars (an M8 tested) the dash lights are not reachable either.
 
