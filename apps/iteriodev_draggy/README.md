@@ -2,7 +2,9 @@
 
 Acceleration timer: stand still, launch, and it times the run with splits and a speed-over-time chart, timed from the launch. Power run: floor it in one gear for power and torque over rpm, with a baseline to compare. Keeps your best times; km/h or mph.
 
-Version 1.2.1 · iDrive 8 only · package `iteriodev_draggy` · [all apps and how to install](../../README.md)
+Version 1.2.2 · iDrive 8 only · package `iteriodev_draggy` · [all apps and how to install](../../README.md)
+
+1.2.2: the app is marked as one a favourite button can save, which iDrive 7 needs for shortcuts. Nothing else changed.
 
 > [!NOTE]
 > Version 1.2.1 is not tested on a car yet.

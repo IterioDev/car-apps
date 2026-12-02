@@ -1,6 +1,6 @@
 {
  "id": "iteriodev_dynomode",
- "version": "1.2.1",
+ "version": "1.2.2",
  "title": "Dyno Mode",
  "description": "For an xDrive G-series car on a 2WD dynamometer: switches the front axle off through the DSC's own switch for the current ignition cycle (clears at the next ignition), standing still with the ignition on; tried with the engine running, the app asks for the engine off if the DSC needs it. Shows the mode the transfer case reports, the DSC's variant and the engine state.",
  "mguHmi": [

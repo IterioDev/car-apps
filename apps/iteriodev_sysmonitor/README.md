@@ -4,7 +4,9 @@ What uses the head unit's memory and processor, like a computer's activity monit
 
 Original app by hexlay ([hexlay/idrive7-system-monitor](https://github.com/hexlay/idrive7-system-monitor), iDrive 7) - ID8 Variant by IterioDev: a fresh remake in the Telemetry design.
 
-Version 1.0.0 · iDrive 8 only · package `iteriodev_sysmonitor` · [all apps and how to install](../../README.md)
+Version 1.0.1 · iDrive 8 only · package `iteriodev_sysmonitor` · [all apps and how to install](../../README.md)
+
+1.0.1: the app is marked as one a favourite button can save, which iDrive 7 needs for shortcuts. Nothing else changed.
 
 > [!NOTE]
 > Version 1.0.0 is not tested on a car yet. Whether the head unit lets an app see the other apps' processes and names,

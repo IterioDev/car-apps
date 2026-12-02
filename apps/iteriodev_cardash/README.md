@@ -2,7 +2,9 @@
 
 Live engine data on your iDrive 8 screen: engine speed, boost, power and torque with their peaks, oil, coolant and intake temperatures, battery voltage; fuel and air values with their last 5 minutes; a trip computer with costs; gearbox data (ZF 8HP, read-only, experimental); the engine unit's values in groups; on diesel cars a DPF page (soot load, regenerations, exhaust temperatures, read-only, experimental). Bar ends, fuel price and currency are set on the Settings page. Every value shows in the units your car is set to: °C or °F, km or miles, l/100 km, mpg or km/l, litres or gallons, bar, kPa or psi, kW or hp, Nm, lb-ft or kgm.
 
-Version 1.5.0 · iDrive 8 only · package `iteriodev_cardash` · [all apps and how to install](../../README.md)
+Version 1.5.1 · iDrive 8 only · package `iteriodev_cardash` · [all apps and how to install](../../README.md)
+
+1.5.1: the app is marked as one a favourite button can save, which iDrive 7 needs for shortcuts. Nothing else changed.
 
 > [!NOTE]
 > Version 1.5.0 is not tested on a car yet (the car's units are new in it). Open points: the fuel figure on Trips, whether trips are counted while the screen is closed, Transmission (ZF 8HP variants 0F25D0 and 0F21E0 only) and the DPF page (never run on a diesel).
