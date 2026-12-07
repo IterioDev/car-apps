@@ -42,8 +42,10 @@ does not give the front camera alone, Turn View asks for front + rear, then all 
 from those. Only a camera unit that gives the rear camera and never the front makes the iDrive 8 widget show *No front
 camera* and nothing else. Turn View does not need Drive Recorder: it receives the camera itself.
 
-Version 1.7.2 (tool `iteriodev-turnview` 0.11.0) · iDrive 7 + iDrive 8 · package `iteriodev_turnview` ·
+Version 1.7.3 (tool `iteriodev-turnview` 0.11.1) · iDrive 7 + iDrive 8 · package `iteriodev_turnview` ·
 [all apps and how to install](../../README.md)
+
+1.7.3 (tool 0.11.1): on cars whose camera unit ignores the usual camera request (an X6 on iDrive 7 never got the front camera), Turn View now asks the camera unit itself. It never asks over a parking view, a crash recording or another app's camera view, and only says "front view on" when the picture can really show. Not tried on a car yet.
 
 1.7.2: can be saved as a shortcut on iDrive 7 (select the app in the apps menu, then hold a favourite button), from the head unit's next start after the update. Nothing else changed; not tried on a car yet.
 

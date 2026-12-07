@@ -2,7 +2,9 @@
 
 Keeps the car's cameras recording and saves a clip when you ask; watch, lock, delete and copy clips to a USB stick while the car stands still. Over 4 GB the oldest unlocked clips are replaced. The Store installs the Drive Recorder player with it.
 
-Version 2.5.3 (player `iteriodev-drplay` 1.2.6) · iDrive 7 and iDrive 8 · package `oap-driverecorder-next` · [all apps and how to install](../../README.md)
+Version 2.5.4 (player `iteriodev-drplay` 1.2.6) · iDrive 7 and iDrive 8 · package `oap-driverecorder-next` · [all apps and how to install](../../README.md)
+
+2.5.4: on cars whose camera unit ignores the usual camera request (some iDrive 7 cars, where other dashcam apps worked and this one did not), the app now asks the camera unit itself, and remembers the way that worked. It never takes the cameras over a parking view or another app. Not tried on a car yet.
 
 2.5.3: can be saved as a shortcut on iDrive 7 (select the app in the apps menu, then hold a favourite button), from the head unit's next start after the update. Nothing else changed; not tried on a car yet.
 
