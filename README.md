@@ -206,6 +206,20 @@ prints the same `https://login.tailscale.com/...` link. The daemon's control soc
 (the app logs in and out through it).
 The login is kept in `/var/opt/iteriodev-tailscale/state` (removed with the tool). `ts status` shows the tailnet.
 
+**Headless login with a pre-auth key (opt-in):** instead of scanning the QR code, you can drop a Tailscale pre-auth
+key (e.g. a tagged key like `tag:bmw`, which also disables key expiry and lets you scope ACLs for the car) into
+`/var/opt/iteriodev-tailscale/authkey` as root and restart the service:
+
+```sh
+printf '%s\n' 'tskey-auth-...' > /var/opt/iteriodev-tailscale/authkey
+systemctl restart iteriodev-tailscale
+```
+
+`setup.sh` locks the file to `0600` for uid 3910 before the daemon starts. Once `tailscaled` is up and login succeeds,
+`run.sh` passes it via `--auth-key=file:...` (never on the command line) and truncates the file to 0 bytes so the secret
+does not stay on flash and a later manual logout does not auto-relogin; `setup.sh` removes the empty file on the next
+start. If the car is offline when the service starts, the file is kept and retried every 30 s until the uplink is up.
+
 **Name on the tailnet:** `mgu` (the head unit's own hostname) unless you change it: *Rename* in the app (a-z, 0-9
 and `-`; *Use mgu* goes back to the default), or `ts set --hostname=<name>` over SSH. The name is kept across
 restarts and tool updates. `ssh root@<name>` and the Screen share address change with it. A name set for the device
