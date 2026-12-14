@@ -33,14 +33,14 @@
  *   bool), no reply payload. G82: 010100 -> request 0000000000 01 -> 010101.
  * Payloads big-endian, arrays behind a u32 byte length (CommonAPI SOME/IP). The VM has no climate unit.
  */
-const MASTER = 0xb09a, LEGACY = 0xb511, WHEEL = 0x5002;
+const MASTER = 0xb09a, LEGACY = 0xb511, CLIMATE2 = 0xb516, WHEEL = 0x5002;
 const SEATS = ['driver', 'passenger'];
 const ZONE = { driver: 1, passenger: 2 };
 const INVALID = 15;
 
 // the first value of each field comes with the subscription, every change after it
-const SUBS = ['sub 0xb09a 1 1 1 0x802a 0x8038 0x8036 0x8046 0x8049',
-    'sub 0xb511 1 1 1 0x8013 0x8015 0x801b 0x8018 0x8031 0x802b', 'sub 0x5002 1 1 1 0x8001'];
+const SUBS = ['sub 0xb09a 1 1 1 0x802a 0x8038 0x8036 0x8046 0x8049 0x8024 0x8025',
+    'sub 0xb511 1 1 1 0x8013 0x8015 0x801b 0x8018 0x8031 0x802b', 'sub 0x5002 1 1 1 0x8001', 'sub 0xb516 1 1 1 0x8003'];
 // getter -> the notification it mirrors, per backend: a re-read now and then
 const GETTERS = { master: { 54: 0x8036, 42: 0x802a, 56: 0x8038, 70: 0x8046, 73: 0x8049 },
     legacy: { 19: 0x8013, 21: 0x8015, 27: 0x801b, 24: 0x8018, 49: 0x8031 } };
@@ -53,6 +53,7 @@ const AURA_NONE = [15, 15, 15, 15, 15, 15, 3, 3, 3, 3, 3, 3, 3, 3, 3], AURA_MAX 
 
 function state(demo) {
     const st = { backend: demo ? 'demo' : null, seats: {}, wheel: { have: !!demo, level: 0, max: 1, src: demo ? 'demo' : null },
+        recirc: { have: !!demo, mode: demo ? 0 : null, src: demo ? 'demo' : null },
         legacy: { auto: {}, man: {}, aura: {}, seen: {} } };   // the legacy backend's raw statuses (legacyShow)
     for (const n of SEATS) st.seats[n] = { heat: { have: !!demo, level: 0, max: 3 }, cool: { have: !!demo, level: 0, max: 3 } };
     return st;
@@ -97,6 +98,10 @@ function apply(st, svc, ev, hex) {
         } else if (ev === 0x8046 && b.length >= 4) {
             st.wheel.level = b[0];
             if (b[3]) st.wheel.max = b[3];
+        } else if (ev === 0x8024 && b.length >= 1) {
+            st.recirc.mode = b[0]; st.recirc.src = 'master'; st.recirc.have = true;
+        } else if (ev === 0x8025) {
+            st.recirc.have = elements(b, 3).some((e) => e[0] >= 1 && e[0] <= 3);
         } else if (ev === 0x802a || ev === 0x8038) {
             for (const e of elements(b, 6)) {
                 const s = seatOf(e[4]);
@@ -119,6 +124,9 @@ function apply(st, svc, ev, hex) {
             for (const key of Object.keys(AURA_AT)) { const v = b[AURA_AT[key]]; lg.aura[key] = v <= 5 ? Math.min(v, AURA_MAX) : null; }
         }
         legacyShow(st);
+    } else if (svc === CLIMATE2 && st.backend !== 'master' && ev === 0x8003 && b.length >= 2) {
+        const v = b[1];
+        if (v <= 2) { st.recirc.mode = v; st.recirc.have = true; st.recirc.src = 'legacy'; }
     } else if (svc === WHEEL && ev === 0x8001 && st.wheel.src !== 'master' && b.length >= 3) {
         Object.assign(st.wheel, { have: !!(b[0] && b[1]), level: b[2] ? 1 : 0, max: 1, src: 'body' });
     }
@@ -145,6 +153,15 @@ function request(st, seat, kind, level) {
     }
     return null;
 }
+/* the recirculation mode a tap asks for: fresh air <-> recirculation, out of automatic to fresh air */
+const recircNext = (mode) => (mode === 0 ? 2 : 0);
+/* the hmictl line that sets the recirculation mode (0 fresh air, 1 automatic, 2 recirculation) */
+function requestRecirc(st, mode) {
+    const h = (v) => (v & 0xff).toString(16).padStart(2, '0');
+    if (st.recirc.src === 'master') return `call 0xb09a 1 35 1 04${h(mode)}01`;
+    if (st.recirc.src === 'legacy') return `call 0xb511 1 40 1 0307${h(mode === 0 ? 1 : mode === 1 ? 2 : 3)}0303`;
+    return null;
+}
 /* 1 -> 2 -> 3 -> off (the user's order) */
 const next = (level, max) => (level >= max ? 0 : level + 1);
 /* the getter lines for a re-read: [{ line, svc, ev }] */
@@ -153,6 +170,9 @@ function rereads(st) {
     const svc = st.backend === 'master' ? MASTER : LEGACY;
     const out = Object.keys(g).map((m) => ({ line: `call 0x${svc.toString(16)} 1 ${m} 1`, svc, ev: g[m] }));
     if (st.wheel.src === 'body') out.push({ line: 'call 0x5002 1 1 1', svc: WHEEL, ev: 0x8001 });
+    if (st.recirc.src === 'master') out.push({ line: 'call 0xb09a 1 36 1', svc: MASTER, ev: 0x8024 },
+        { line: 'call 0xb09a 1 37 1', svc: MASTER, ev: 0x8025 });
+    if (st.recirc.src === 'legacy') out.push({ line: 'call 0xb516 1 3 1', svc: CLIMATE2, ev: 0x8003 });
     return out;
 }
 
@@ -209,8 +229,20 @@ function test() {
     assert.deepStrictEqual(lg.seats.driver.heat, { have: true, level: 1, max: 3 });
     assert.strictEqual(request(lg, 'driver', 'heat', 2), 'call 0xb511 1 3 1 1f1f1f1f' + '0204040404040404' + '0000000000');
     assert.strictEqual(apply(st, WHEEL, 0x8001, '000100') && st.wheel.have, false);   // not coded: no wheel
+    // recirculation: ClimateMaster statusAirQualityFresh + availability, legacy Climate2 statusACFrontFunctions byte 1
+    assert(apply(st, MASTER, 0x8025, '00000006' + '010000' + '020000' + '030000'));
+    assert(apply(st, MASTER, 0x8024, '0200'));
+    assert.deepStrictEqual([st.recirc.have, st.recirc.mode, st.recirc.src], [true, 2, 'master']);
+    assert.strictEqual(requestRecirc(st, 0), 'call 0xb09a 1 35 1 040001');
+    const lg2 = state();
+    assert(apply(lg2, CLIMATE2, 0x8003, '0302'));
+    assert.deepStrictEqual([lg2.recirc.have, lg2.recirc.mode, lg2.recirc.src], [true, 2, 'legacy']);
+    assert.strictEqual(requestRecirc(lg2, 0), 'call 0xb511 1 40 1 0307010303');
+    assert.strictEqual(requestRecirc(lg2, 1), 'call 0xb511 1 40 1 0307020303');
+    assert.strictEqual(requestRecirc(lg2, 2), 'call 0xb511 1 40 1 0307030303');
+    assert.deepStrictEqual([recircNext(0), recircNext(1), recircNext(2)], [2, 0, 0]);
     console.log('seats self-check ok');
 }
 
-module.exports = { SEATS, SUBS, state, apply, request, next, rereads, test };
+module.exports = { SEATS, SUBS, state, apply, request, next, requestRecirc, recircNext, rereads, test };
 if (require.main === module) test();
