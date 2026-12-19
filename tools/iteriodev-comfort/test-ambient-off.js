@@ -138,6 +138,16 @@ test('a fault from the search is read again once, 30 s after the lights are on',
     eq(t.api.state().modules.map((m) => m.fault).join(), 'false,false'); eq(t.logs.some((x) => /lin1\.1 fixture: no fault now/.test(x)), true);
     await t.advance(600000); await t.apply(true); eq(t.reads().length, 3);   // once
 });
+test('the inventory logs actual NADs and raw locations before any colour is requested', async () => {
+    const t = fixture({ read: p => p[1] === 1 ? [
+        { bus: 'lin1', nad: 3, loc: 111, name: 'driver', zone: 'roof' },
+        { bus: 'lin1', nad: 9, loc: 112, name: 'passenger', zone: 'roof' }
+    ] : [] });
+    await t.apply(true);
+    eq(t.logs.filter(line => line.includes('NAD=')), ['ambient lin1 NAD=location(hex): 3=6f 9=70']);
+    eq(t.reads().length, 2);
+    eq(t.writes().length, 0);
+});
 test('no fault, or the lights off: no fault read', async () => {
     const a = fixture({ on: true, read: modules }); await a.apply(true); await a.advance(120000); eq(a.reads().length, 2);
     const b = fixture({ read: faulty(1) }); await b.apply(true); await b.advance(120000); eq(b.reads().length, 2);
