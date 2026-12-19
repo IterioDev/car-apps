@@ -20,9 +20,9 @@ const BUSES = [{ name: 'lin1', read: [0xda, 0x5f], write: [0xda, 0x5e] }, { name
 const HOLD_S = 254, RENEW_MS = 120000;     // each write lasts 254 s; written again every 2 minutes
 
 // TAB_INNENLICHT_VERBAUORT_LIN (BDC_G05) location ranges -> zone (the rest: doors)
-const ZONE = { footwell: [0x01, 0x04, 0x23, 0x24], dash: [0x13, 0x18, 0x4f, 0x50], roof: [0x35, 0x3e],
+const ZONE = { footwell: [0x01, 0x04, 0x23, 0x24], dash: [0x13, 0x18, 0x4f, 0x50], roof: [0x35, 0x3e, 0x6f, 0x70],
     seats: [0x19, 0x1c, 0x33, 0x34, 0x71, 0x74], console: [0x1d, 0x20, 0x2b, 0x32, 0x47, 0x4c, 0x5f, 0x61] };
-// TAB_INNENLICHT_VERBAUORT_LIN (BDC_G05, all 106): the kind of light (line, decor, top / bottom decor, other) and its name
+// TAB_INNENLICHT_VERBAUORT_LIN (BDC_G05 and BCP_SP21): the kind of light (line, decor, top / bottom decor, other) and its name
 const LOC = {
     0x01: 'other|Footwell driver front', 0x02: 'other|Footwell driver rear', 0x03: 'other|Footwell passenger front',
     0x04: 'other|Footwell passenger rear', 0x05: 'line|Driver door front line', 0x06: 'decor|Driver door front decor',
@@ -67,6 +67,7 @@ const LOC = {
     0x5f: 'other|Centre speaker', 0x60: 'other|Console fireplace front', 0x61: 'other|Console fireplace rear',
     0x62: 'line|Driver door front rear line', 0x63: 'line|Driver door rear rear line',
     0x64: 'line|Passenger door front rear line', 0x65: 'line|Passenger door rear rear line',
+    0x6f: 'other|Roof hub driver side', 0x70: 'other|Roof hub passenger side',
     0x71: 'other|Driver seat back left', 0x72: 'other|Passenger seat back left', 0x73: 'other|Driver seat back right',
     0x74: 'other|Passenger seat back right',
 };
@@ -238,6 +239,11 @@ if (require.main === module && process.argv.includes('--test')) {
     // mgu-m4: one kind per zone, nothing split; the names from the BDC's table
     assert.deepStrictEqual(split(mods).map((m) => m.zone), ['dash', 'dash', 'dash', 'console', 'footwell', 'footwell', 'doors']);
     assert.deepStrictEqual([mods[0].name, mods[6].name, nameOf(0x18), kindOf(0x18), nameOf(0x99)], ['Dash line centre', 'Driver door front line', 'Dash decor passenger', 'decor', 'Light 0x99']);
+    const hubs = split(parse([0x62, 0xda, 0x5f].concat(...[0x05, 0x6f, 0x70, 0x71].map(loc => [loc, 0, 0, 0, 80, 0, 0, 0, 0, 0])), 'lin1'));
+    assert.deepStrictEqual(hubs.map(m => m.zone), ['doors', 'roof', 'roof', 'seats']);
+    const roof = plan(hubs, settings(null, { on: true, zones: { roof: { rgb: [5, 6, 7] }, doors: { off: true } } }));
+    assert(roof[0].off);
+    assert.deepStrictEqual(roof.slice(1, 3).map(x => [x.m.nad, x.rgb]), [[2, [5, 6, 7]], [3, [5, 6, 7]]]);
     // a dash with a line above and decor below (an X6): two parts, each its own colour, the whole zone's setting under them
     const x6 = split([0x13, 0x14, 0x15, 0x16, 0x05].map((loc, i) => ({ bus: 'lin2', nad: i + 1, loc, base: zoneOf(loc), kind: kindOf(loc) })));
     assert.deepStrictEqual(x6.map((m) => m.zone), ['dash.line', 'dash.decor', 'dash.line', 'dash.decor', 'doors']);
