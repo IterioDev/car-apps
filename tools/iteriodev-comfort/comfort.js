@@ -339,6 +339,7 @@ function main() {
     }
 
     /* ---- ambient ---- */
+    let lightUnit = amb.BDC, lightUnitKnown = false;
     let mods = null, oem = {}, lit = false, writing = false, again = false, litAt = 0, missedAt = 0, retryTimer = null;
     // 0.6.5 (customer M8 2026-11-20): a light can report a fault while the car is off (both front footwells "faulty" all
     // boot, clean when read later): a fault from the search is read again once, FAULT_MS after the lights are on
@@ -351,7 +352,7 @@ function main() {
         faultChecked = true;
         for (const b of amb.BUSES.filter((x) => mods.some((m) => m.fault && m.bus === x.name))) {
             let fresh;
-            try { fresh = amb.parse(await diag.send(amb.BDC, 0x22, b.read, READ_MS), b.name); } catch (e) {
+            try { fresh = amb.parse(await diag.send(lightUnit, 0x22, b.read, READ_MS), b.name); } catch (e) {
                 log(`ambient ${b.name} fault check: ${e.message}`); continue;
             }
             fresh.forEach((f) => mods.filter((m) => amb.key(m) === amb.key(f) && (m.fault || f.fault)).forEach((m) => {
@@ -375,7 +376,7 @@ function main() {
             // it left both buses "none" all boot; asked again like no answer, after 60 s
             // 0.6.12: busy (7F 22 21) is no answer either: up to BUSY_TRIES reads BUSY_MS apart, then as missed
             for (let t = 1; ; t++) {
-                try { found.push.apply(found, amb.parse(await diag.send(amb.BDC, 0x22, b.read, READ_MS), b.name)); break; } catch (e) {
+                try { found.push.apply(found, amb.parse(await diag.send(lightUnit, 0x22, b.read, READ_MS), b.name)); break; } catch (e) {
                     const busy = e.code === 0x21 && e.gateway !== true;
                     if (busy && t < BUSY_TRIES && !shuttingDown) { await new Promise((r) => setTimeout(r, BUSY_MS)); continue; }
                     const silent = e.code === undefined || e.code === 'timeout' || e.gateway === true || busy;
@@ -383,6 +384,23 @@ function main() {
                     if (e.gateway === true) refused++;
                     log(`ambient ${b.name}: ${silent ? e.message : `none (${e.message})`}`);
                     break;
+                }
+            }
+        }
+        // On SP21 the BCP at the gateway address can own both buses. Never move a working
+        // installation or send a colour on the strength of a timeout alone.
+        if (found.length) lightUnitKnown = true;
+        if (!lightUnitKnown && missed === amb.BUSES.length && !shuttingDown && inCar() &&
+            car.ambientOn === true && amb.effective(data.ambient, car.mode).on) {
+            let index;
+            try { index = await diag.send(0x10, 0x22, [0xf1, 0x50], 3000); }
+            catch (e) { log(`ambient body index: ${e.message}`); }
+            if (index && index.length >= 6) {
+                lightUnitKnown = true;
+                if (index[3] === 0x0f && index[4] === 0x28 && index[5] === 0xb0) {
+                    lightUnit = 0x10;
+                    log('ambient: BCP_SP21 at 10');
+                    return discover();
                 }
             }
         }
@@ -462,7 +480,7 @@ function main() {
                     if (i.nad0 && noAll[i.bus]) continue;
                     if (!all && !every[i.bus] && sent[i.k] === i.h) continue;
                     if (i.nad0) every[i.bus] = true;          // tried: the BDC may have taken it without an answer
-                    try { await diag.send(amb.BDC, 0x2e, i.b); sent[i.k] = i.h; if (i.nad0) allFails[i.bus] = 0; } catch (e) {
+                    try { await diag.send(lightUnit, 0x2e, i.b); sent[i.k] = i.h; if (i.nad0) allFails[i.bus] = 0; } catch (e) {
                         delete sent[i.k];                     // what it shows now is unknown: written again next round
                         // the BDC's lasting refusal (not supported / out of range) or 3 failures in a row: this bus one
                         // light at a time, this boot
@@ -727,10 +745,10 @@ function main() {
             const failed = mover.stopFailures > failures;
             // 0.6.12: the listed lights, then every light of a bus (NAD 0; its failure only logged)
             if (lit && mods) await Promise.all(mods.map(m =>
-                diag.send(amb.BDC, 0x2e, amb.release(m), undefined, true).catch(e => {
+                diag.send(lightUnit, 0x2e, amb.release(m), undefined, true).catch(e => {
                     log('shutdown ambient release: ' + e.message); throw e;
                 })).concat(mods.map(m => m.bus).filter((b, i, a) => a.indexOf(b) === i && !noAll[b]).map(bus =>
-                diag.send(amb.BDC, 0x2e, amb.release({ bus, nad: 0 }), undefined, true).catch(e => {
+                diag.send(lightUnit, 0x2e, amb.release({ bus, nad: 0 }), undefined, true).catch(e => {
                     log('shutdown ambient release (every light): ' + e.message);
                 }))));
             end(failed ? 'motor STOP response unconfirmed' : 'cleanup complete (not physical stop proof)', failed ? 1 : 0);
