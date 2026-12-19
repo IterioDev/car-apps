@@ -401,6 +401,11 @@ function main() {
         }, refused === missed ? 60000 : 20000);
         mods = amb.split(found);                     // a zone with two kinds of light (line above, decor below): two parts
         log(`ambient: ${mods.length} modules: ${mods.map((m) => `${m.bus}.${m.nad} ${m.name} (${m.zone})`).join(', ')}`);
+        // The label alone loses the location code, especially when two hubs share a zone.
+        for (const bus of amb.BUSES) {
+            const rows = mods.filter(m => m.bus === bus.name && Number.isInteger(m.loc));
+            if (rows.length) log(`ambient ${bus.name} NAD=location(hex): ${rows.map(m => m.nad + '=' + m.loc.toString(16)).join(' ')}`);
+        }
         const bad = mods.filter((m) => m.fault);
         if (bad.length) log(`ambient faults: ${bad.map((m) => `${amb.key(m)} ${m.name} (${(m.faults || []).join(', ')})`).join(', ')}`);
         faultChecked = !bad.length;
