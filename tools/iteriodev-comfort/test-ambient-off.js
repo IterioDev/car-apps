@@ -24,7 +24,8 @@ function fixture(options) {
         diag: { send: async (unit, sid, payload) => {
             calls.push({ unit, sid, payload: Array.from(payload), at: now });
             if (sid !== 0x22) return state.write ? state.write(Array.from(payload)) : [];
-            if (state.read) return state.read(payload);
+            if (payload[0] === 0xf1) return options.index || [];
+            if (state.read) return state.read(payload, unit);
             throw Object.assign(Error('no answer'), { code: 'timeout' });   // as uds.js's timeout
         } },
         amb: { BUSES: buses, BDC: 64,
@@ -55,6 +56,23 @@ function fixture(options) {
 const modules = payload => [{ bus: 'lin' + payload[1], nad: payload[1], name: 'fixture', zone: 'front', bright: 30 }];
 const cases = [];
 const test = (name, run) => cases.push({ name, run });
+test('BCP lights: verify the gateway index, use its buses for colour and release', async () => {
+    const read = (p, unit) => {
+        if (unit === 0x40) throw Object.assign(Error('no answer'), { code: 'timeout' });
+        return modules(p);
+    };
+    const t = fixture({ on: true, read, index: [0x62, 0xf1, 0x50, 0x0f, 0x28, 0xb0] });
+    await t.apply(true);
+    eq(t.reads().map(c => [c.unit, ...c.payload]), [[64, 1, 1], [64, 1, 2], [16, 241, 80], [16, 1, 1], [16, 1, 2]]);
+    eq(t.writes().map(c => c.unit), [16, 16]);
+    t.data.ambient.on = false;
+    await t.apply(true);
+    eq(t.writes().slice(2).map(c => [c.unit, c.payload[1]]), [[16, 0], [16, 0]]);
+    const other = fixture({ on: true, read, index: [0x62, 0xf1, 0x50, 0x0f, 0x25, 0xf0] });
+    await other.apply(true);
+    eq(other.reads().length, 3);
+    eq(other.writes().length, 0);
+});
 // 0.6.3 (customer M8 2026-11-19: off, the app listed no zones): off, the lights are looked for once (both buses), never
 // again, nothing written
 test('disabled startup discovers once, no retries over one minute', async () => {
@@ -66,12 +84,12 @@ test('repeated disabled renewals and scheduled UI updates do not discover again'
     t.api.lightSoon(); await t.advance(1000); eq(t.reads().length, 2); eq(t.api.state().force, false);
 });
 test('enabled override still discovers and retries missing buses', async () => {
-    const t = fixture({ on: true }); await t.apply(true); eq(t.reads().length, 2);
-    await t.advance(20000); eq(t.reads().length, 4); eq(t.logs.some(x => x.indexOf('no answer') >= 0), true);
+    const t = fixture({ on: true }); await t.apply(true); eq(t.reads().length, 3);
+    await t.advance(20000); eq(t.reads().length, 6); eq(t.logs.some(x => x.indexOf('no answer') >= 0), true);
 });
 test('disabling override prevents previously scheduled discovery retries', async () => {
     const t = fixture({ on: true }); await t.apply(true); t.data.ambient.on = false;
-    await t.advance(60000); eq(t.reads().length, 2); eq(t.writes().length, 0); eq(t.api.state().lit, false);
+    await t.advance(60000); eq(t.reads().length, 3); eq(t.writes().length, 0); eq(t.api.state().lit, false);
 });
 test('hardware light OFF and absent cabin readiness: one discovery, no writes, no retries', async () => {
     const a = fixture({ on: true }); a.car.ambientOn = false; await a.apply(true); await a.advance(60000); eq([a.reads().length, a.writes().length], [2, 0]);
@@ -81,7 +99,7 @@ test('losing hardware/readiness prevents pending rediscovery', async () => {
     for (const reason of ['hardware', 'cabin']) {
         const t = fixture({ on: true }); await t.apply(true);
         if (reason === 'hardware') t.car.ambientOn = false; else t.state.inside = false;
-        await t.advance(60000); eq(t.reads().length, 2);
+        await t.advance(60000); eq(t.reads().length, 3);
     }
 });
 test('enabling later still discovers and writes normally', async () => {
@@ -151,9 +169,9 @@ test('a fault still there after the read stays, with its kind logged', async () 
 test('a gateway refusal is looked for again after 60 s, a module refusal never', async () => {
     let gw = 2;
     const t = fixture({ on: true, read: (p) => { if (gw-- > 0) throw Object.assign(Error('refused by the gateway'), { code: 0x25, gateway: true }); return modules(p); } });
-    await t.apply(true); eq(t.reads().length, 2);
-    await t.advance(30000); eq(t.reads().length, 2);                  // not at 20 s
-    await t.advance(31000); eq(t.reads().length, 4); eq(t.api.state().modules.length, 2);
+    await t.apply(true); eq(t.reads().length, 3);
+    await t.advance(30000); eq(t.reads().length, 3);                  // not at 20 s
+    await t.advance(31000); eq(t.reads().length, 5); eq(t.api.state().modules.length, 2);
     const n = fixture({ on: true, read: () => { throw Object.assign(Error('NRC 10'), { code: 0x10 }); } });
     await n.apply(true); await n.advance(300000); eq(n.reads().length, 2);
 });
@@ -165,9 +183,9 @@ test('0.6.10: one bus silent, the other refused by the gateway: asked again in 2
         if (p[1] === 1) throw Object.assign(Error('no answer'), { code: 'timeout' });
         throw Object.assign(Error('refused by the gateway'), { code: 0x25, gateway: true });
     } });
-    await t.apply(true); eq(t.reads().length, 2);
-    await t.advance(21000); eq(t.reads().length, 4);
-    await t.advance(300000); eq(t.reads().length, 4);                // all answered: no second chain
+    await t.apply(true); eq(t.reads().length, 3);
+    await t.advance(21000); eq(t.reads().length, 5);
+    await t.advance(300000); eq(t.reads().length, 5);                // all answered: no second chain
 });
 test('unchanged enabled output stays deduplicated and renew still writes', async () => {
     const t = fixture({ on: true, read: modules }); await t.apply(true); await t.apply(false);
