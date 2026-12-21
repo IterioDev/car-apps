@@ -2,7 +2,7 @@
 /*
  * comfort.js - iteriodev-comfort: the root service behind the Ambient Light and Seats apps on iDrive 8 (Node 8).
  *   ambient   any colour on the interior ambient light, per zone, through the body controller (ambient.js); only
- *             while the car's own ambient light is on (ComfortFunctionIuK 0xB512 status, mode byte) and someone is in
+ *             while the car's own ambient light is on (AmbientLight or ComfortFunctionIuK) and someone is in
  *             the car (VehicleCondition: not parked / standby - 0.5.1, issue #17: lights on after locking); written
  *             again every 2 minutes (each write lasts 254 s), handed back to the car's colour when switched off
  *   seats     hold-to-move, three memories per front seat and the Gentleman function (passenger seat out of the way
@@ -122,6 +122,8 @@ const CTL = process.env.COMFORT_CTL || '/run/iteriodev-comfort/ctl.sock';
 const HMICTL = process.env.COMFORT_HMICTL || path.join(__dirname, 'hmictl');   // tests: a .js stand-in, run with this Node
 const SPEED_SUB = 'sub 0xb519 1 1 1 0x8008', SPEED_GET = 'call 0xb519 1 8 1', SPEED_FRESH_MS = 3000;
 const AMB_SUB = 'sub 0xb512 1 1 1 0x8003', AMB_GET = 'call 0xb512 1 3 1';
+const LIGHT_SUB = 'sub 0xb09e 1 1 1 0x8003 0x8017 0x8005';
+const LIGHT_GET = 'call 0xb09e 1 3 1';
 const RPM_GET = 'call 0xb513 1 25 1';
 const FES_SUB = 'sub 0xb50d 1 1 1 0x8025', FES_POLL = 'poll 0xb50d 1 37 1 1000 0x8025';   // the drive mode
 const DOOR_SUB = 'sub 0x5530 1 1 1 0x8001 0x8006', DOOR_BYTE = { driver: 2, passenger: 3 };   // statusDoorSwitchDRD / PSD, 1 open
@@ -195,6 +197,13 @@ function main() {
         if (!child) {
             child = /\.js$/.test(HMICTL) ? spawn(process.execPath, [HMICTL, 'serve'], { stdio: ['pipe', 'pipe', 'inherit'] })
                 : spawn(HMICTL, ['serve'], { stdio: ['pipe', 'pipe', 'inherit'] });
+            // A release can be the first call after a crash. TASU replies are
+            // selective and need a subscription on this helper before it sends.
+            const first = queue[0] || lowQueue[0];
+            if (ambientEpoch && lit && first.line !== uds.SUB && !first.subRequested) {
+                first.subRequested = true;
+                queue.unshift({ line: uds.SUB, res: r => log(uds.SUB + ': ' + r) });
+            }
             child.on('error', (e) => { resetStanding(); log('hmictl: ' + e.message); });
             child.stdin.on('error', (e) => { resetStanding(); log('hmictl: ' + e.message); });
             child.stdout.on('data', (d) => {
@@ -206,8 +215,15 @@ function main() {
             });
             child.on('exit', (c) => {
                 resetStanding();
+                ambientEpoch++;
+                subscribed.clear();
+                missingFields.clear();
+                // A restart is not evidence that someone entered a parked car.
+                if (car.cond !== null && inCar()) car.cond = 0;
+                retryAmbientAt = 0;
                 log('hmictl exited ' + c); child = null; out = '';
                 if (busy) done('error hmictl exited');
+                if (!shuttingDown) loseAmbient();
                 if (!shuttingDown) setTimeout(subscribe, 2000);
             });
         }
@@ -232,7 +248,7 @@ function main() {
     }
 
     const diag = new uds.Uds(hmi, log);
-    const car = { speed: null, speedAt: 0, zeroSince: 0, rpm: null, rpmAt: 0, ambientOn: null, on: false, mode: null, cond: null,
+    const car = { speed: null, speedAt: 0, zeroSince: 0, rpm: null, rpmAt: 0, ambientOn: null, brightness: null, profile: null, on: false, mode: null, cond: null,
         door: { driver: null, passenger: null }, occ: { driver: null, passenger: null } };
     // 0.6.13: mono() of the last cluster reset sent, also from before a restart (RESET_FILE; unreadable: none); a failing
     // DME memory read's error (logged when it changes)
@@ -249,9 +265,9 @@ function main() {
         conditionStanding = typeof hex === 'string' && /^[0-9a-f]{14}$/i.test(hex) &&
             parseInt(hex.slice(12, 14), 16) === 2 && [1, 2, 3, 5].indexOf(v) >= 0;
         if (COND[v] && v !== car.cond) {
-            const was = inCar();
+            const first = car.cond === null, was = inCar();
             car.cond = v; log(`car ${COND[v]} (${hex})`);
-            if (inCar() !== was) { light(true); push(); }
+            if (first || inCar() !== was) { light(true); push(); }
         }
         const on = carOn(hex);
         if (on === car.on) return;
@@ -311,9 +327,91 @@ function main() {
         if (r && !ready[s]) { log(`${s} door closed, ${known(s) && s === 'passenger' ? 'seated' : 'car on'}`); easyBack(s, switchedOn ? ON_SETTLE_MS : 0); }
         ready[s] = r;
     }
-    function ambientStatus(hex) {
-        const on = (hex || '').length >= 16 ? parseInt(hex.slice(14, 16), 16) === 1 : null;
-        if (on !== car.ambientOn) { car.ambientOn = on; log(`car ambient light: ${on ? 'on' : 'off'} (${hex})`); light(true); push(); }
+    // A built proxy or a successful subscription need not mean the field works.
+    // Once AmbientLight answers, a late legacy notification must never undo an OFF.
+    const subscribed = new Set(), missingFields = new Set();
+    let ambientEpoch = 0, refreshing = null, retryAmbientAt = 0;
+    const revisions = { legacy: 0, active: 0, brightness: 0, profile: 0 };
+    function ambientStatus(on) {
+        if (on !== null) retryAmbientAt = 0;
+        if (on === car.ambientOn) return;
+        car.ambientOn = on;
+        log('car ambient light: ' + (on === null ? 'unknown' : on ? 'on' : 'off'));
+        light(true);
+        push();
+    }
+    function loseAmbient() {
+        missingFields.clear();
+        revisions.profile++;
+        revisions.brightness++;
+        car.profile = car.brightness = null;
+        ambientStatus(null);
+    }
+    function legacyStatus(hex) {
+        revisions.legacy++;
+        if (!car.nativeSeen) ambientStatus(/^[0-9a-f]{16,}$/i.test(hex) ? hex.slice(14, 16) === '01' : null);
+    }
+    function nativeStatus(field, hex) {
+        revisions[field]++;
+        if (field === 'active') {
+            if (hex !== '00' && hex !== '01') {
+                if (car.nativeSeen) loseAmbient();
+                return;
+            }
+            const changed = !car.nativeSeen && car.ambientOn === (hex === '01');
+            car.nativeSeen = true;
+            if (changed) light(true);
+            ambientStatus(hex === '01');
+            return;
+        }
+        const valid = field === 'profile' ? /^[0-9a-f]{4}$/i : /^[0-9a-f]{2}$/i;
+        const value = valid.test(hex) ? parseInt(hex, 16) : null;
+        if (value === null) missingFields.add(field);
+        else missingFields.delete(field);
+        if (car[field] !== value) { car[field] = value; push(); }
+    }
+    function pollAmbient() {
+        // A Seats-only installation without either provider need not keep
+        // probing them. Notifications and a new lighting request still work.
+        if (seatWork() || (car.ambientOn === null && !amb.effective(data.ambient, car.mode).on)) return;
+        refreshAmbient();
+    }
+    async function refreshAmbient() {
+        if (shuttingDown || refreshing === ambientEpoch || Date.now() < retryAmbientAt) return;
+        const epoch = refreshing = ambientEpoch;
+        // An absent service can occupy the shared helper for seconds. A working
+        // legacy car can still switch via a native notification.
+        const legacyOnly = !car.nativeSeen && car.ambientOn !== null;
+        const current = () => !shuttingDown && epoch === ambientEpoch;
+        const read = async (field, line) => {
+            if (missingFields.has(field)) return;
+            const rev = revisions[field];
+            const r = await hmi(line, true);
+            if (!current() || revisions[field] !== rev) return;
+            const hex = r.startsWith('ok ') ? r.slice(3) : '';
+            if (field === 'legacy') legacyStatus(hex);
+            else nativeStatus(field, hex);
+        };
+        try {
+            for (const sub of [AMB_SUB, LIGHT_SUB]) {
+                if (!current()) return;
+                if (subscribed.has(sub) || (sub === AMB_SUB ? car.nativeSeen : legacyOnly)) continue;
+                const r = await hmi(sub, true);
+                if (current() && /^ok\b/.test(r)) subscribed.add(sub);
+            }
+            if (current() && !legacyOnly) await read('active', LIGHT_GET);
+            if (!current()) return;
+            if (!car.nativeSeen) await read('legacy', AMB_GET);
+            else if (car.ambientOn !== null) {
+                await read('brightness', 'call 0xb09e 1 23 1');
+                if (current() && car.ambientOn !== null) await read('profile', 'call 0xb09e 1 29 1');
+            }
+        } finally {
+            if (current()) {
+                refreshing = null;
+                if (car.ambientOn === null) retryAmbientAt = Date.now() + 60000;
+            }
+        }
     }
     function driveMode(hex) {
         const v = amb.driveMode(hex);
@@ -325,7 +423,10 @@ function main() {
         if (svc === uds.SVC) diag.onEvent(svc, ev, w[3]);
         else if (shuttingDown) return;
         else if (svc === 0xb519 && ev === 0x8008) speed(w[3]);
-        else if (svc === 0xb512 && ev === 0x8003) ambientStatus(w[3]);
+        else if (svc === 0xb512 && ev === 0x8003) legacyStatus(w[3]);
+        else if (svc === 0xb09e && ev === 0x8003) nativeStatus('active', w[3]);
+        else if (svc === 0xb09e && ev === 0x8017) nativeStatus('brightness', w[3]);
+        else if (svc === 0xb09e && ev === 0x8005) nativeStatus('profile', w[3]);
         else if (svc === 0x1531 && ev === 0x8002) cond(w[3]);
         else if (svc === 0x5530 && (ev === 0x8001 || ev === 0x8006)) door(w[3]);
         else if (svc === 0x1030 && ev === 0x8001) occupancy(w[3]);
@@ -333,13 +434,17 @@ function main() {
     }
     function subscribe() {
         if (shuttingDown) return;
-        [uds.SUB, SPEED_SUB, AMB_SUB, VCOND_SUB, DOOR_SUB, OCC_SUB, FES_SUB, FES_POLL].forEach((l) =>
+        [uds.SUB, SPEED_SUB, VCOND_SUB, DOOR_SUB, OCC_SUB, FES_SUB, FES_POLL].forEach((l) =>
             hmi(l).then((r) => log(`${l}: ${r}`)));   // 0.6.1 (issue #42): which signals this head unit has
-        poll(AMB_GET, ambientStatus);
+        refreshAmbient();
     }
 
     /* ---- ambient ---- */
+    const occupied = () => car.cond !== null && inCar();
+    const canLight = () => car.ambientOn === true && inCar() && (car.cond !== null || (!car.nativeSeen && lightUnit === amb.BDC));
+    const colourGate = () => !shuttingDown && canLight() && amb.effective(data.ambient, car.mode).on ? '' : 'ambient inactive';
     let lightUnit = amb.BDC, lightUnitKnown = false;
+    let deferredProbe = false;
     let mods = null, oem = {}, lit = false, writing = false, again = false, litAt = 0, missedAt = 0, retryTimer = null;
     // 0.6.5 (customer M8 2026-11-20): a light can report a fault while the car is off (both front footwells "faulty" all
     // boot, clean when read later): a fault from the search is read again once, FAULT_MS after the lights are on
@@ -390,17 +495,19 @@ function main() {
         // On SP21 the BCP at the gateway address can own both buses. Never move a working
         // installation or send a colour on the strength of a timeout alone.
         if (found.length) lightUnitKnown = true;
-        if (!lightUnitKnown && missed === amb.BUSES.length && !shuttingDown && inCar() &&
-            car.ambientOn === true && amb.effective(data.ambient, car.mode).on) {
+        const probe = !lightUnitKnown && missed === amb.BUSES.length;
+        deferredProbe = probe && !occupied();
+        if (probe && !shuttingDown && occupied()) {
             let index;
             try { index = await diag.send(0x10, 0x22, [0xf1, 0x50], 3000); }
             catch (e) { log(`ambient body index: ${e.message}`); }
-            if (index && index.length >= 6) {
+            if (index && index.length >= 6 && index[0] === 0x62 && index[1] === 0xf1 && index[2] === 0x50) {
                 lightUnitKnown = true;
                 if (index[3] === 0x0f && index[4] === 0x28 && index[5] === 0xb0) {
                     lightUnit = 0x10;
                     log('ambient: BCP_SP21 at 10');
-                    return discover();
+                    if (occupied()) return discover();
+                    deferredProbe = true;
                 }
             }
         }
@@ -414,7 +521,7 @@ function main() {
             retryTimer = null;
             const set = amb.effective(data.ambient, car.mode);
             // Keep known modules for OEM release when OFF; rediscover only a wanted override.
-            if (set.on && car.ambientOn === true && inCar()) mods = null;
+            if (set.on && canLight()) mods = null;
             light(true);
         }, refused === missed ? 60000 : 20000);
         mods = amb.split(found);                     // a zone with two kinds of light (line above, decor below): two parts
@@ -451,17 +558,12 @@ function main() {
                 const wait = roundAt + GAP_MS - Date.now();
                 if (wait > 0) await new Promise((r) => setTimeout(r, wait));
                 roundAt = Date.now();
-                // OFF with no owned output needs no discovery or discovery retry.
-                // Previously lit modules must still reach the OEM release path below.
-                let set = amb.effective(data.ambient, car.mode), want = set.on && car.ambientOn === true && inCar();
-                // 0.6.3: the lights are looked for once also while off (the app lists the zones: 0.6.1 showed none)
-                if (!want && !lit && mods) { force = false; break; }
-                // 0.6.4 (customer M8 2026-11-20): a bus silent at a start while the light was not wanted (head unit up
-                // at night, car asleep) left 0 modules for the whole boot; once wanted, looked for again (once a minute)
-                if (!mods || (want && missedAt && Date.now() - missedAt >= 60000)) await discover();
+                let set = amb.effective(data.ambient, car.mode), want = set.on && canLight();
+                if (!mods || (deferredProbe && occupied()) || (want && missedAt && Date.now() - missedAt >= 60000)) await discover();
                 // Settings may change while discovery waits for the diagnostic gateway.
-                set = amb.effective(data.ambient, car.mode); want = set.on && car.ambientOn === true && inCar();
+                set = amb.effective(data.ambient, car.mode); want = set.on && canLight();
                 const all = force; force = false;
+                if (!mods || !mods.length) { lit = false; break; }
                 if (!want && !lit) break;
                 // 0.6.12: every light of a bus first (NAD 0, also lights the BDC does not list; only a bus whose listed
                 // lights all have the main colour, ambient.js toAll); once that was tried, each listed light of the bus gets its own write again - the ones that
@@ -476,11 +578,20 @@ function main() {
                 amb.BUSES.forEach((b) => { if (first[b.name] === undefined) delete sent[b.name + '.0']; });
                 const differs = (i) => !i.nad0 && first[i.bus] !== undefined && i.tail !== first[i.bus];
                 const order = items.filter((i) => i.nad0).concat(items.filter(differs), items.filter((i) => !i.nad0 && !differs(i)));
+                let attempted = false;
                 for (const i of order) {
+                    if (want && colourGate()) break;
                     if (i.nad0 && noAll[i.bus]) continue;
                     if (!all && !every[i.bus] && sent[i.k] === i.h) continue;
                     if (i.nad0) every[i.bus] = true;          // tried: the BDC may have taken it without an answer
-                    try { await diag.send(lightUnit, 0x2e, i.b); sent[i.k] = i.h; if (i.nad0) allFails[i.bus] = 0; } catch (e) {
+                    try {
+                        await diag.send(lightUnit, 0x2e, i.b, undefined, false, false, want ? colourGate : null);
+                        attempted = true;
+                        sent[i.k] = i.h;
+                        if (i.nad0) allFails[i.bus] = 0;
+                    } catch (e) {
+                        if (e.message === 'ambient inactive') break;
+                        attempted = true;
                         delete sent[i.k];                     // what it shows now is unknown: written again next round
                         // the BDC's lasting refusal (not supported / out of range) or 3 failures in a row: this bus one
                         // light at a time, this boot
@@ -490,7 +601,7 @@ function main() {
                     }
                 }
                 if (all || want !== lit) litAt = Date.now();   // the last round that wrote every module
-                lit = want;
+                lit = want && (lit || attempted);
                 if (lit && !faultChecked && !faultTimer) faultTimer = setTimeout(recheckFaults, FAULT_MS);
             } while (again);
         } finally { writing = false; }
@@ -617,6 +728,7 @@ function main() {
     const clients = new Set();
     const status = () => ({ state: {
         parked: parked(), carOn: car.on, ambient: { settings: data.ambient, carOn: car.ambientOn, lit, mode: car.mode,
+            profile: car.profile, brightness: car.brightness,
             modules: (mods || []).map((m) => ({ id: amb.key(m), name: m.name, zone: m.zone, fault: m.fault })) },
         seats: { pos: mover.pos, moving: mover.motion ? { seat: mover.motion.seat, axis: mover.motion.axis } : null, job: busyJob,
             jobSeat, memories: data.memories, roomOut: !!data.room, wheel: mover.hasWheel === true,
@@ -664,8 +776,11 @@ function main() {
             });
             return;
         }
-        if (q.op === 'ambient') { data.ambient = amb.settings(data.ambient, q.settings); saveSoon(); lightSoon(); push(); }
-        else if (q.op === 'jog' && seatOk && seat.AXES.indexOf(q.axis) >= 0 && (q.dir === 1 || q.dir === -1)) {
+        if (q.op === 'ambient') {
+            data.ambient = amb.settings(data.ambient, q.settings);
+            if (car.ambientOn === null) pollAmbient();
+            saveSoon(); lightSoon(); push();
+        } else if (q.op === 'jog' && seatOk && seat.AXES.indexOf(q.axis) >= 0 && (q.dir === 1 || q.dir === -1)) {
             if (!busyJob) mover.jog(q.seat, q.axis, q.dir);
         } else if (q.op === 'stop') mover.halt();
         else if (q.op === 'memory' && seatOk && [0, 1, 2].indexOf(q.slot) >= 0) {
@@ -706,6 +821,7 @@ function main() {
     srv.listen(CTL, () => { try { fs.chmodSync(CTL, 0o666); } catch (e) { log('control socket: ' + e.message); } });
 
     subscribe();
+    setInterval(pollAmbient, 30000);
     setInterval(() => {                               // HU getters, not the BDC; rpm only while no speed comes
         poll(SPEED_GET, speed);
         if (!fresh(car.speedAt)) poll(RPM_GET, (h) => { rpm(h); SEATS.forEach(back); });
