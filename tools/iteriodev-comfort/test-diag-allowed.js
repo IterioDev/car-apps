@@ -92,7 +92,7 @@ function service(files, clock) {                      // files: the fake disk; c
         './seat': { Mover, AXES: [] }, './ambient': require('./ambient') })[id];
     const c = { module: { exports: {} }, require: req, __dirname, Buffer, console: { log: (m) => logs.push(m) },
         Date: class extends Date { static now() { return clock.now; } }, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1,
-        process: { argv: [], env: {}, on() {}, exit() {}, hrtime: () => [clock.sec, 0] } };
+        process: { argv: [], env: {}, umask: () => 0, on() {}, exit() {}, hrtime: () => [clock.sec, 0] } };
     const marker = '    subscribe();\n    setInterval', s = src.replace(/\r\n/g, '\n');
     assert(s.includes(marker));
     vm.runInNewContext(s.replace(marker, '    module.exports.h = { car, request, speed, mover, job: (j) => { busyJob = j; } };return;\n    setInterval'), c);

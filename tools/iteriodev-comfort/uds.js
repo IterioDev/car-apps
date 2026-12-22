@@ -48,10 +48,12 @@ class Uds {
     /** ms: how long to wait for the answer (a probe of a unit the car may lack: shorter, the queue waits behind it);
      * low: another tool's read (the ctl.sock relay) - after our own queued work;
      * gate (0.6.13, the cluster reset): () => '' | why not, asked when the request leaves the queue - why not: rejected
-     * with it as the message, never sent */
-    send(target, sid, data, ms, cleanup, low, gate) {
+     * with it as the message, never sent;
+     * wire (0.6.14, the xDrive switch): the gate asked once more as the line goes out to hmictl, which may hold it up
+     * behind a getter for seconds */
+    send(target, sid, data, ms, cleanup, low, gate, wire) {
         return new Promise((res, rej) => {
-            const c = { target, sid, data: Array.from(data || []), ms, res, rej, cleanup: cleanup === true, low: low === true, gate };
+            const c = { target, sid, data: Array.from(data || []), ms, res, rej, cleanup: cleanup === true, low: low === true, gate, wire: wire === true };
             if (this.shuttingDown && !isStop(target, sid, c.data) && !c.cleanup) {
                 rej(new Error('service shutting down')); return;
             }
@@ -84,11 +86,11 @@ class Uds {
         if (why) { c.rej(new Error(why)); this.pump(); return; }
         this.cur = c;
         // the answer's time counts from the request's going out, not from its waiting behind hmictl's line before it
-        this.hmi(line(c.target, c.sid, c.data), false, isStop(c.target, c.sid, c.data) || c.cleanup).then((r) => {
+        this.hmi(line(c.target, c.sid, c.data), false, isStop(c.target, c.sid, c.data) || c.cleanup, c.wire ? c.gate : undefined).then((r) => {
             if (this.cur !== c) return;
             // A response-pending event can arrive before this method ACK.
             if (/^ok/.test(r)) { if (!c.pending) this.arm(c.ms || TIMEOUT_MS); }
-            else this.finish(null, new Error('gateway: ' + r));
+            else this.finish(null, new Error(/^refused /.test(r) ? r.slice(8) : 'gateway: ' + r));
         }, (e) => { if (this.cur === c) this.finish(null, e); });
     }
 

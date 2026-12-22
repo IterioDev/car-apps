@@ -164,7 +164,13 @@ module that is still waking is asked again, nothing is stopped that never starte
 not with the car on) is not asked again while the control is held, and the seat comes back from Easy exit also when
 Comfort starts with the car already on (Seats 1.6.5 says why when a move did not happen). 0.6.12 also sends the color to every light of a bus at once (where its lights have the
 main color, no zone colors), so lights the body controller leaves out of its list (a retrofitted console light, for example) take it too, and a light search that
-comes back busy is asked again. 0.6.13 relays two more requests for the IterioDev cluster design (below). Not car-tested yet.
+comes back busy is asked again. 0.6.13 relays two more requests for the IterioDev cluster design (below).
+0.6.14 brings four changes by robertnisipeanu (PRs #78 #79 #80 #82): ambient color on cars with the SP21 body controller,
+the panoramic roof's lights as a Roof zone, and light addresses and locations in the log. A car that does not give the
+ambient light status Comfort has always used (the SP21 cars) is now followed through its newer AmbientLight service;
+every other car keeps the old status, now also read again every 30 s, and a missed answer no longer changes the color.
+It also has one new command for root's own tools: xDrive front axle off for this ignition cycle, with the same rules as
+Dyno Mode (below). Not car-tested yet.
 
 Bowers & Wilkins speaker and tweeter lights are not controllable: they keep the car's own color (set it in the car's menu, or with the car's colors in the app). On some cars (an M8 tested) the dash lights are not reachable either.
 
@@ -189,7 +195,13 @@ identifier, any unit), so a tool on the same head unit uses Comfort's one diagno
 second one beside it; the only writes stay the ambient light's. From 0.6.13 it also passes the IterioDev cluster design's
 instrument cluster restart (UDS 11 01 to the cluster only, only once Comfort's own speed reading has stayed 0 for 3 s,
 with no seat or steering column moving, at most once a minute) and its ethanol content read (UDS 23, one fixed DME
-address only).
+address only). From 0.6.14 there is a second socket for root's programs only (`root.sock` beside it, mode 0600), and only
+that one takes `{"op":"xdrive","on":0}`; on the socket all apps can use it is refused. It takes the front axle off for this
+ignition cycle, through the stability control's own switch, as Dyno Mode does it (UDS 10 03, 2E DB E1, 10 01 to that unit only). Comfort
+itself reads speed and engine speed right before it and refuses unless the car stands still; one switch runs at a time,
+and a refusal gives its reason. xDrive comes back with the next ignition cycle; `"on":1` brings it back at once only on
+the one stability control variant that is known to take it. With the front axle off the cluster shows an all-wheel-drive notice, and how the stability control
+behaves while driving was not measured: it is for a 2WD dynamometer, not for the road.
 
 ## Tailscale (tool `iteriodev-tailscale`)
 

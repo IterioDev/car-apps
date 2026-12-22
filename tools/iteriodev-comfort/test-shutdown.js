@@ -15,7 +15,7 @@ async function stopping(fail,ambient,deadlineOnly,delayedAmbient,wheel){
  m.hall=()=>false;m.session=async()=>{};m.write=async()=>events.push('motor');const halt=m.halt.bind(m);m.halt=()=>{haltCalls++;halt();};
  if(wheel)m.read=async()=>{m.wheel={norm:1,soft:{LEN:{1:false}},moving:true};return {LEN:10};};
  const move=m.drive(wheel?'wheel':'driver',wheel?'LEN':'SLV',1,()=>null,{});await ticks();eq(m.busy,true);
- const ctx={shuttingDown:false,transportClosed:false,busy:null,queue:[],lowQueue:[],SEATS:['driver','passenger'],want:{driver:{},passenger:{}},SHUTDOWN_LIMIT_MS:20000,mover:m,busyJob:null,autoRun:false,writing:!!delayedAmbient,lightTimer:null,saveTimer:null,busyTimer:null,data:{},save:()=>{},log:x=>events.push(x),diag:{beginShutdown:()=>events.push('gate'),send:(u,sid,b)=>{eq(u,16);events.push('ambient release');sent.push(b.join());return delayedAmbient?new Promise(r=>{release.push(r);}):Promise.resolve();}},lightUnit:16,lit:ambient,mods:ambient?[{bus:'lin1',nad:3}]:null,noAll:{},amb:{BDC:64,release:m=>[m.bus,m.nad]},child:{kill:()=>{kills++;}},process:{on:(n,f)=>{handler=f;},exit:c=>{exited=c;}},setTimeout:timer,clearTimeout:t=>{if(t)t.active=false;}};
+ const ctx={shuttingDown:false,transportClosed:false,busy:null,queue:[],lowQueue:[],SEATS:['driver','passenger'],want:{driver:{},passenger:{}},SHUTDOWN_LIMIT_MS:20000,mover:m,xdrive:{busy:()=>false},busyJob:null,autoRun:false,writing:!!delayedAmbient,lightTimer:null,saveTimer:null,busyTimer:null,data:{},save:()=>{},log:x=>events.push(x),diag:{beginShutdown:()=>events.push('gate'),send:(u,sid,b)=>{eq(u,16);events.push('ambient release');sent.push(b.join());return delayedAmbient?new Promise(r=>{release.push(r);}):Promise.resolve();}},lightUnit:16,lit:ambient,mods:ambient?[{bus:'lin1',nad:3}]:null,noAll:{},amb:{BDC:64,release:m=>[m.bus,m.nad]},child:{kill:()=>{kills++;}},process:{on:(n,f)=>{handler=f;},exit:c=>{exited=c;}},setTimeout:timer,clearTimeout:t=>{if(t)t.active=false;}};
  vm.runInNewContext(snippet,ctx);handler();handler();await ticks();eq(kills,0);eq(haltCalls,1);eq(ctx.want.driver,null);eq(ctx.want.passenger,null);eq(acks.length,1);
  if(deadlineOnly){timers.find(t=>t.ms===20000).fn();eq(exited,1);eq(kills,1);ok(events.some(x=>x.includes('deadline')));return;}
  acks.shift()();await ticks();eq(kills,0);eq(acks.length,1);acks.shift()();await move;await ticks();
@@ -39,9 +39,53 @@ function fixture(){
  class Mover {constructor(uds){this.uds=uds;this.pos={driver:{},passenger:{}};this.stopFailures=0;this.hasWheel=false;}axes(){return ['SLV'];}hall(){return true;}halt(){halted++;}probe(){}read(){return Promise.resolve({SLV:33000});}recall(){return this.uds.send(0x6d,0x2e,[0xd7,8,0,1,100]).then(()=> 'done');}jog(){commands.push('jog');}}
  const spawn=()=>{const c=new EE();c.stdout=new EE();c.stdin=new EE();c.stdin.write=l=>c.lines.push(l.trim());c.lines=[];c.kill=()=>{c.killed=true;};children.push(c);return c;};
  const req=id=>{if(id==='fs')return fakefs;if(id==='net')return {createServer:()=>server};if(id==='path')return path;if(id==='child_process')return {spawn};if(id==='./ambient')return require('./ambient');if(id==='./uds')return {Uds:FakeUds};if(id==='./seat')return {Mover,AXES:['SLV']};throw Error(id);};
- const mod={exports:{}};const context={module:mod,require:req,__dirname:root,Buffer,console:{log:l=>logs.push(l)},Date:class extends Date{static now(){return now;}},process:{argv:[],env:{},on:()=>{},exit:c=>{exited=c;}},setInterval:()=>1,setTimeout:(fn,ms)=>{const t={fn,ms,active:true};timers.push(t);return t;},clearTimeout:t=>{if(t)t.active=false;}};
- const marker='    subscribe();\n    setInterval';ok(service.includes(marker));const s=service.replace(marker,'    module.exports.hooks={shutdown,request,hmi,subscribe,refreshAmbient,pollAmbient,status,car,canLight,poll,door,cond,mover,diag,data};return;\n    setInterval');vm.runInNewContext(s,context,{filename:'fake-service.js'});
- const h=mod.exports.hooks;return {h,commands,children,timers,logs,writes,advance:ms=>{now+=ms;},exited:()=>exited,halted:()=>halted,request:q=>{let reply;h.request({write:s=>{reply=JSON.parse(s);}},q);return reply;}};
+ const mod={exports:{}};const context={module:mod,require:req,__dirname:root,Buffer,console:{log:l=>logs.push(l)},Date:class extends Date{static now(){return now;}},process:{argv:[],env:{},umask:()=>0,on:()=>{},exit:c=>{exited=c;}},setInterval:()=>1,setTimeout:(fn,ms)=>{const t={fn,ms,active:true};timers.push(t);return t;},clearTimeout:t=>{if(t)t.active=false;}};
+ const marker='    subscribe();\n    setInterval';ok(service.includes(marker));const s=service.replace(marker,'    module.exports.hooks={shutdown,request,hmi,subscribe,refreshAmbient,pollAmbient,status,car,canLight,poll,door,cond,mover,diag,data,sp21:()=>{lightUnit=0x10;car.legacySeen=false;}};return;\n    setInterval');vm.runInNewContext(s,context,{filename:'fake-service.js'});
+ const h=mod.exports.hooks;return {h,commands,children,timers,logs,writes,advance:ms=>{now+=ms;},exited:()=>exited,halted:()=>halted,request:(q,c)=>{let reply;h.request(Object.assign({write:s=>{reply=JSON.parse(s);}},c),q);return reply;}};
+}
+// 0.6.14: a car that gives the old status keeps our colour whatever AmbientLight says. steps: [line hmictl gets, its answer] | [null, events]
+async function oldStatusWins() {
+ const ON = '0000000000000001', OFF = '0000000000000000', A = 'sub 0xb512 1 1 1 0x8003', B = 'sub 0xb09e 1 1 1 0x8003 0x8017 0x8005', G = 'call 0xb512 1 3 1', N = 'call 0xb09e 1 3 1';
+ const run = async (steps, cond) => {
+    const f = fixture(); if (steps.sp21) f.h.sp21(); f.h.refreshAmbient(); if (cond) f.h.cond('0a000112020a02');
+    for (const [line, answer] of steps) {
+       if (line === 'sp21') { f.h.sp21(); continue; }
+       if (line === 'poll') { f.advance(30000); f.h.refreshAmbient(); continue; }
+       const c = f.children[0]; if (line) eq(c.lines.shift(), line);
+       c.stdout.emit('data', answer + '\n'); await ticks();
+    }
+    eq(f.children[0].lines, []); return [f.h.status().state.ambient.carOn, f.h.canLight()];
+ };
+ // the old status on, AmbientLight off: by its events, before and after; it is not even asked
+ eq(await run([[A, 'ok'], [B, 'ok'], [G, 'ok ' + ON], [null, 'ev 0xb09e 0x8003 00'], ['poll'], [G, 'ok ' + ON]], true), [true, true]);
+ eq(await run([[A, 'ok'], [null, 'ev 0xb09e 0x8003 00'], [B, 'ok'], [G, 'ok ' + ON]], true), [true, true]);
+ // no VehicleCondition: as before 0.6.14, also if AmbientLight was first
+ eq(await run([[A, 'ok'], [B, 'ok'], [G, 'ok ' + ON], [null, 'ev 0xb09e 0x8003 01']]), [true, true]);
+ eq(await run([[A, 'ok'], [B, 'ok'], [null, 'ev 0xb09e 0x8003 01'], [null, 'ev 0xb512 0x8003 ' + ON], [G, 'ok ' + ON]]), [true, true]);
+ // the old status by event only, its getter fails
+ eq(await run([[A, 'ok'], [null, 'ev 0xb512 0x8003 ' + ON], [B, 'ok'], [G, 'error not offered'], ['poll'], [G, 'error not offered']], true), [true, true]);
+ // one failed getter: the last state stays, on and off
+ eq(await run([[A, 'ok'], [B, 'ok'], [G, 'ok ' + ON], ['poll'], [G, 'error timeout'], ['poll'], [G, 'ok ' + ON]], true), [true, true]);
+ eq(await run([[A, 'ok'], [B, 'ok'], [G, 'ok ' + OFF], ['poll'], [G, 'error timeout'], [null, 'ev 0xb09e 0x8003 01']], true), [false, false]);
+ // the light switched off in the car: off
+ eq(await run([[A, 'ok'], [B, 'ok'], [G, 'ok ' + ON], [null, 'ev 0xb512 0x8003 ' + OFF]], true), [false, false]);
+ // SP21: only AmbientLight; it needs the car's state
+ const sp = [[A, 'error not offered'], [B, 'ok'], [G, 'error not offered'], [N, 'ok 01'], ['call 0xb09e 1 23 1', 'ok 50'], ['call 0xb09e 1 29 1', 'ok 0005']];
+ // an SP21 body controller was found: an old status (any value, before or after) does not count
+ for (const x of [OFF, 'ffffffffffffffff', ON]) eq(await run([[A, 'ok'], [B, 'ok'], [G, 'ok ' + x], ['sp21'], ['poll'], [G, 'ok ' + x], [N, 'ok 01'], sp[4], sp[5], [null, 'ev 0xb512 0x8003 ' + OFF], ['poll'], [N, 'ok 01'], sp[4], sp[5]], true), [true, true]);
+ // and if that car has no AmbientLight answer: its old status
+ eq(await run([[A, 'ok'], [B, 'ok'], [G, 'ok ' + ON], ['sp21'], ['poll'], [G, 'ok ' + ON], [N, 'error not offered']], true), [true, true]);
+ eq(await run(sp, true), [true, true]); eq(await run(sp), [true, false]); eq(await run(sp.concat([[null, 'ev 0xb09e 0x8003 00']]), true), [false, false]);
+}
+// 0.6.14: while the xDrive switch runs no seat is jogged (a silent DSC would hold up its STOP); it runs only for root's socket
+async function xdriveGates() {
+ const f = fixture(), jog = { op: 'jog', seat: 'driver', axis: 'SLV', dir: 1 }, jogs = () => f.commands.filter(c => c === 'jog').length;
+ f.request(jog); eq(jogs(), 1);
+ for (const c of [undefined, { root: false }, { root: 1 }, { root: 'true' }]) eq(f.request({ op: 'xdrive', id: 7, on: 0 }, c).xdrive, { id: 7, ok: false, on: null, why: 'root', error: 'root only', state: null });
+ eq(f.request({ op: 'xdrive', id: 7, on: 0, root: true }).xdrive.why, 'root'); eq(f.commands.filter(c => c.t).length, 0); eq(f.h.status().state.xdrive, false);
+ let go; f.h.diag.send = () => new Promise(r => { go = r; }); f.request({ op: 'xdrive', id: 8, on: 0 }, { root: true }); await ticks(); eq(f.h.status().state.xdrive, true);
+ f.request(jog); eq(jogs(), 1); f.request({ op: 'stop' }); eq(f.halted(), 1);
+ f.h.diag.send = () => Promise.resolve([]); go([]); await ticks(); eq(f.h.status().state.xdrive, false); f.request(jog); eq(jogs(), 2);
 }
 async function ambientConnection() {
  const f = fixture();
@@ -57,31 +101,35 @@ async function ambientConnection() {
     if (f.children.length === 1) await reply('sub 0xb512 1 1 1 0x8003', 'ok');
     await reply('sub 0xb09e 1 1 1 0x8003 0x8017 0x8005', 'ok');
  };
+ // a car without the old status (SP21): AmbientLight, asked after it
  await connect();
- await reply('call 0xb09e 1 3 1', 'error absent');
- await reply('call 0xb512 1 3 1', 'ok 0000000000000001');
+ await reply('call 0xb512 1 3 1', 'error absent');
+ await reply('call 0xb09e 1 3 1', 'ok 01');
+ await reply('call 0xb09e 1 23 1', 'ok 78');
+ await reply('call 0xb09e 1 29 1', 'ok 000d');
  eq(status().carOn, true);
- f.h.refreshAmbient();
- await reply('call 0xb512 1 3 1', 'ok 0000000000000001');
  f.children[0].stdout.emit('data', 'ev 0xb09e 0x8003 01\nev 0xb09e 0x8005 0004\n');
  eq(status().profile, 4);
  f.h.refreshAmbient();
+ await reply('call 0xb512 1 3 1', 'error absent');
  await reply('call 0xb09e 1 3 1', 'ok 01');
  await reply('call 0xb09e 1 23 1', 'ok 78');
  await reply('call 0xb09e 1 29 1', 'ok 000d');
  eq([status().profile, status().brightness], [13, 120]);
  f.h.refreshAmbient();
+ await reply('call 0xb512 1 3 1', 'error absent');
  await reply('call 0xb09e 1 3 1', 'ev 0xb09e 0x8003 00\nok 01');
  await reply('call 0xb09e 1 23 1', 'ev 0xb09e 0x8017 50\nok 78');
- await reply('call 0xb09e 1 29 1', 'ev 0xb09e 0x8005 0004\nev 0xb512 0x8003 0000000000000001\nok 000d');
+ await reply('call 0xb09e 1 29 1', 'ev 0xb09e 0x8005 0004\nok 000d');
  eq([status().carOn, status().profile, status().brightness], [false, 4, 80]);
- f.h.refreshAmbient();
+ f.h.refreshAmbient();                              // the old status without an answer 3 times: not asked again
  await reply('call 0xb09e 1 3 1', 'error absent');
  eq([status().carOn, status().profile], [null, null]);
  await f.h.refreshAmbient();
  eq(f.children[0].lines.length, 0);
  f.children[0].emit('exit', 1);
  await connect();
+ await reply('call 0xb512 1 3 1', 'error absent');
  await reply('call 0xb09e 1 3 1', 'ok 01');
  eq(status().carOn, true);
  f.children[1].emit('exit', 1);
@@ -119,4 +167,4 @@ async function serviceGates(){
  const q=fixture();q.h.mover.busy=true;const first=q.h.hmi('call ordinary in-flight'),pending=q.h.hmi('call queued motor');q.h.shutdown();const stop=q.h.hmi('call STOP',false,true);await ticks();eq(await pending,'error service shutting down');eq(q.children[0].lines.length,1);q.children[0].stdout.emit('data','ok\n');await first;await ticks();eq(q.children[0].lines[1],'call STOP');q.children[0].stdout.emit('data','ok\n');await stop;
  q.children[0].emit('exit',1);eq(q.timers.some(t=>t.ms===2000),false);eq(await q.h.hmi('call STOP again',false,true),'error service shutting down');eq(q.children.length,1);
 }
-(async()=>{await stopping(false,false,false,false);await stopping(false,true,false,false);await stopping(true,false,false,false);await stopping(false,false,true,false);await stopping(false,true,false,true);await stopping(false,false,false,false,true);await transport();await ambientConnection();await serviceGates();const unit=fs.readFileSync(path.join(root,'iteriodev-comfort.service'),'utf8');ok(unit.includes('TimeoutStopSec=25s'));clearTimeout(watch);console.log('shutdown: '+checks+' assertions passed (fake vehicle/process/time only)');})().catch(e=>{clearTimeout(watch);console.error(e.stack);process.exitCode=1;});
+(async()=>{await stopping(false,false,false,false);await stopping(false,true,false,false);await stopping(true,false,false,false);await stopping(false,false,true,false);await stopping(false,true,false,true);await stopping(false,false,false,false,true);await transport();await oldStatusWins();await xdriveGates();await ambientConnection();await serviceGates();const unit=fs.readFileSync(path.join(root,'iteriodev-comfort.service'),'utf8');ok(unit.includes('TimeoutStopSec=25s'));clearTimeout(watch);console.log('shutdown: '+checks+' assertions passed (fake vehicle/process/time only)');})().catch(e=>{clearTimeout(watch);console.error(e.stack);process.exitCode=1;});

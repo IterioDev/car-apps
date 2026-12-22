@@ -69,6 +69,9 @@
  * 0.6.13 (for the cluster tool 0.3.40): {op:'diag'} also the cluster reset 11 01 to the KOMBI 0x60 (only with our own speed
  *   reading fresh and 0 for 3 s, no seat work, one a minute also over restarts: resetRefused(), asked again when it
  *   leaves the UDS queue; logged) and the DME 0x12 ethanol read 23 14 B00060D2 01 (a failure logged when it changes)
+ * 0.6.14: a second socket, /run/iteriodev-comfort/root.sock (0600, root only), with one request more:
+ *   {op:'xdrive', id, on:0|1} -> {xdrive:{id, ok, on, state, ...}}: the front axle off for this ignition cycle (the Dyno
+ *   Mode app's write and rules, createXdrive; one at a time); state.xdrive (true while one runs) tells a client that it is there
  * Data /var/opt/iteriodev-comfort/data.json { ambient, memories:{driver:[3], passenger:[3]}, room, exit:{driver, passenger},
  * pre:{driver, passenger}, out:{driver, passenger} (where our last easy exit move left it), settings } (0.3.x: exit / pre
  * the driver's alone, read as the driver's).
@@ -111,6 +114,66 @@ function resetRefused(s) {
     // a last one ahead of now (a broken file): none
     return typeof s.last === 'number' && s.last <= s.now && s.now - s.last < 60000 ? 'one reset a minute' : '';
 }
+/* 0.6.14 {op:'xdrive', id, on:0|1}: the DSC's own xDrive switch, the only write that takes the front axle off (0) or brings
+ * it back (1) - for this ignition cycle, the DSC turns xDrive on by itself at the next one. The rules of the Dyno Mode app:
+ * 10 03, 2E DB E1 00|01, 10 01 to the DSC 0x29 and nothing else; right before it a fresh speed (under 1 km/h) and rpm by OBD,
+ * and our own speed reading must not say otherwise, asked again as each step goes out to hmictl; on:1 only on the DSC
+ * variants measured to take it (the others: ignition off and on); a DSC that refuses the write with the engine running (NRC
+ * 22 or 33) wants the engine off, and is not asked with the engine running again. 10 01 follows whatever happened, a service stop too.
+ * o: { send(target, sid, data, ms, cleanup, gate), moving(): our own fresh speed says moving, seatWork(), log, now() ms }
+ * run(on) -> { ok:true, on, running, state, back: this variant takes on:1 } | { ok:false, on, why, error, state }; state: the transfer case's word after
+ * it, 'on' | 'off' | null (no answer). why: busy, seat, variant, speed, moving, engine, dsc, failed, bad */
+function createXdrive(o) {
+    const DSC = 0x29, DME = 0x12, LMV = 0x19, SWITCH = [0xdb, 0xe1], ON_INDEX = ['0F2850'];   // DSC_G30N
+    const now = o.now || Date.now, no = (why, text) => Object.assign(new Error(text), { why });
+    const refused = (e) => typeof e.code === 'number' && e.gateway !== true;                  // the unit's own NRC
+    let busy = false, engineOff = false;
+    /** { speed km/h, rpm } from one OBD request, null what is missing */
+    async function vehicle() {
+        const v = { speed: null, rpm: null }, u = await o.send(DME, 0x01, [0x0c, 0x0d], 1500).catch(() => []);
+        for (let i = 1; i < u.length;) {
+            if (u[i] === 0x0c && i + 2 < u.length) { v.rpm = (u[i + 1] * 256 + u[i + 2]) / 4; i += 3; }
+            else if (u[i] === 0x0d && i + 1 < u.length) { v.speed = u[i + 1]; i += 2; } else break;
+        }
+        return v;
+    }
+    async function job(on) {
+        let at = 0, open = false, back = false, v = {}, err = null, state = null;
+        const gate = (ms) => (o.moving() ? 'the car is moving' : now() - at > ms ? 'the speed reading is too old' : '');
+        const step = (sid, data, g) => o.send(DSC, sid, data, 3000, false, g).catch((e) => {
+            throw refused(e) ? Object.assign(no('dsc', `refused by the DSC (${e.message})`), { nrc: e.code, sid }) : e;
+        });
+        try {
+            if (o.seatWork()) throw no('seat', 'a seat is moving');
+            back = await o.send(DSC, 0x22, [0xf1, 0x50], 2000).then((u) => ON_INDEX.indexOf(Buffer.from(u.slice(3)).toString('hex').toUpperCase()) >= 0,
+                (e) => { if (on) throw e; return false; });
+            if (on && !back) throw no('variant', 'on this car xDrive comes back with the ignition off and on');
+            await o.send(DSC, 0x22, SWITCH, 2000).catch((e) => { throw refused(e) ? no('variant', `no xDrive switch in this DSC (${e.message})`) : e; });
+            v = await vehicle(); at = now();
+            if (v.speed === null) throw no('speed', 'vehicle speed unknown');
+            if (v.rpm === null) throw no('speed', 'engine speed unknown');
+            if (v.speed >= 1 || o.moving()) throw no('moving', 'the car is moving');
+            if (v.rpm >= 50 && engineOff) throw no('engine', 'needs the engine off');
+            await step(0x10, [0x03], () => { const w = gate(2000); open = !w; return w; });
+            await step(0x2e, SWITCH.concat(on), () => gate(5000));
+        } catch (e) { err = e; }
+        // 22 conditions not correct, 33 security access denied (a G22 with the engine running): not a passing 21 busy
+        if (err && err.sid === 0x2e && [0x22, 0x33].indexOf(err.nrc) >= 0 && v.rpm >= 50) { engineOff = true; err = no('engine', `needs the engine off (${err.message})`); }
+        if (open) {
+            await o.send(DSC, 0x10, [0x01], 2000, true).catch((e) => o.log(`xdrive: 10 01: ${e.message}`));
+            await o.send(LMV, 0x22, [0xdb, 0x32], 2000).then((u) => { if (u.length >= 11) state = (u[10] & 0xc0) === 0xc0 ? 'off' : 'on'; }, () => {});
+        }
+        o.log(`xdrive ${on ? 'on' : 'off'}: ${err ? err.message : 'accepted'}, speed ${v.speed}, rpm ${v.rpm}, transfer case ${state}`);
+        return err ? { ok: false, on, why: err.why || (err.message === 'the car is moving' ? 'moving' : 'failed'), error: err.message, state }
+            : { ok: true, on, running: v.rpm >= 50, state, back };
+    }
+    return { busy: () => busy, run: (on) => {
+        if (on !== 0 && on !== 1) return Promise.resolve({ ok: false, on: null, why: 'bad', error: 'on must be 0 or 1', state: null });
+        if (busy) return Promise.resolve({ ok: false, on, why: 'busy', error: 'a switch is running', state: null });
+        busy = true;
+        return job(on).then((r) => { busy = false; return r; });
+    } };
+}
 const mono = () => { const t = process.hrtime(); return t[0] * 1e3 + t[1] / 1e6; };   // ms since boot, a clock change does not move it
 // not in the RuntimeDirectory /run/iteriodev-comfort: systemd empties that at every stop, Restart=always's too
 const RESET_FILE = process.env.COMFORT_RESET || '/run/iteriodev-comfort-reset';
@@ -119,6 +182,7 @@ const seat = require('./seat');
 
 const DATA = process.env.COMFORT_DATA || '/var/opt/iteriodev-comfort/data.json';
 const CTL = process.env.COMFORT_CTL || '/run/iteriodev-comfort/ctl.sock';
+const ROOT_CTL = path.join(path.dirname(CTL), 'root.sock');
 const HMICTL = process.env.COMFORT_HMICTL || path.join(__dirname, 'hmictl');   // tests: a .js stand-in, run with this Node
 const SPEED_SUB = 'sub 0xb519 1 1 1 0x8008', SPEED_GET = 'call 0xb519 1 8 1', SPEED_FRESH_MS = 3000;
 const AMB_SUB = 'sub 0xb512 1 1 1 0x8003', AMB_GET = 'call 0xb512 1 3 1';
@@ -181,9 +245,10 @@ function main() {
      * when no UDS request / subscription waits (hmictl holds a call to a service the car lacks up 3 s) */
     let child = null, out = '', busy = null, busyTimer = null;
     const queue = [], lowQueue = [];
-    const hmi = (line, low, cleanup) => new Promise((res) => {
+    // gate (0.6.14, the xDrive switch): asked as the line goes out to hmictl, '' or why not: never sent, 'refused <why>'
+    const hmi = (line, low, cleanup, gate) => new Promise((res) => {
         if (transportClosed || (shuttingDown && (!cleanup || !child))) { res('error service shutting down'); return; }
-        (low ? lowQueue : queue).push({ line, res, cleanup: cleanup === true }); pump();
+        (low ? lowQueue : queue).push({ line, res, cleanup: cleanup === true, gate }); pump();
     });
     function pump() {
         if (transportClosed) return;
@@ -218,6 +283,7 @@ function main() {
                 ambientEpoch++;
                 subscribed.clear();
                 missingFields.clear();
+                oldMisses = 0;
                 // A restart is not evidence that someone entered a parked car.
                 if (car.cond !== null && inCar()) car.cond = 0;
                 retryAmbientAt = 0;
@@ -228,6 +294,8 @@ function main() {
             });
         }
         busy = queue.length ? queue.shift() : lowQueue.shift();
+        const no = busy.gate ? busy.gate() : '';
+        if (no) { const b = busy; busy = null; b.res('refused ' + no); pump(); return; }
         busyTimer = setTimeout(() => { if (child) child.kill(); }, 10000);
         child.stdin.write(busy.line + '\n');
     }
@@ -328,9 +396,12 @@ function main() {
         ready[s] = r;
     }
     // A built proxy or a successful subscription need not mean the field works.
-    // Once AmbientLight answers, a late legacy notification must never undo an OFF.
+    // The old status (ComfortFunctionIuK) wins on every car that gives it, as up to 0.6.13; AmbientLight counts only on a car
+    // without it, and on one whose body controller is known to be the SP21's (discover()): there it wins as
+    // soon as it answers.
+    const sp21 = () => lightUnit !== amb.BDC;
     const subscribed = new Set(), missingFields = new Set();
-    let ambientEpoch = 0, refreshing = null, retryAmbientAt = 0;
+    let ambientEpoch = 0, refreshing = null, retryAmbientAt = 0, oldMisses = 0;   // oldMisses: reads of the old status without an answer; after 3 its events only
     const revisions = { legacy: 0, active: 0, brightness: 0, profile: 0 };
     function ambientStatus(on) {
         if (on !== null) retryAmbientAt = 0;
@@ -349,11 +420,18 @@ function main() {
     }
     function legacyStatus(hex) {
         revisions.legacy++;
-        if (!car.nativeSeen) ambientStatus(/^[0-9a-f]{16,}$/i.test(hex) ? hex.slice(14, 16) === '01' : null);
+        if (!/^[0-9a-f]{16,}$/i.test(hex)) { oldMisses++; return; }      // no answer: the last state stays
+        oldMisses = 0;
+        if (sp21() && car.nativeSeen) return;
+        const on = hex.slice(14, 16) === '01', changed = car.nativeSeen && car.ambientOn === on;
+        car.legacySeen = true; car.nativeSeen = false;
+        if (changed) light(true);                       // the same state, but now it needs no VehicleCondition
+        ambientStatus(on);
     }
     function nativeStatus(field, hex) {
         revisions[field]++;
         if (field === 'active') {
+            if (car.legacySeen && !sp21()) return;
             if (hex !== '00' && hex !== '01') {
                 if (car.nativeSeen) loseAmbient();
                 return;
@@ -399,10 +477,9 @@ function main() {
                 const r = await hmi(sub, true);
                 if (current() && /^ok\b/.test(r)) subscribed.add(sub);
             }
-            if (current() && !legacyOnly) await read('active', LIGHT_GET);
-            if (!current()) return;
-            if (!car.nativeSeen) await read('legacy', AMB_GET);
-            else if (car.ambientOn !== null) {
+            if (current() && oldMisses < 3 && !(sp21() && car.nativeSeen)) await read('legacy', AMB_GET);
+            if (current() && (!car.legacySeen || sp21())) await read('active', LIGHT_GET);
+            if (current() && car.nativeSeen && car.ambientOn !== null) {
                 await read('brightness', 'call 0xb09e 1 23 1');
                 if (current() && car.ambientOn !== null) await read('profile', 'call 0xb09e 1 29 1');
             }
@@ -505,6 +582,7 @@ function main() {
                 lightUnitKnown = true;
                 if (index[3] === 0x0f && index[4] === 0x28 && index[5] === 0xb0) {
                     lightUnit = 0x10;
+                    car.legacySeen = false;
                     log('ambient: BCP_SP21 at 10');
                     if (occupied()) return discover();
                     deferredProbe = true;
@@ -724,10 +802,14 @@ function main() {
     }, 'passenger'));
 
 
+    /* ---- the xDrive switch (0.6.14) ---- */
+    const xdrive = createXdrive({ send: (t, sid, d, ms, cleanup, gate) => diag.send(t, sid, d, ms, cleanup, false, gate, true),
+        moving: () => fresh(car.speedAt) && car.speed >= 64, seatWork, log, now: mono });
+
     /* ---- the apps ---- */
     const clients = new Set();
     const status = () => ({ state: {
-        parked: parked(), carOn: car.on, ambient: { settings: data.ambient, carOn: car.ambientOn, lit, mode: car.mode,
+        parked: parked(), carOn: car.on, xdrive: xdrive.busy(), ambient: { settings: data.ambient, carOn: car.ambientOn, lit, mode: car.mode,
             profile: car.profile, brightness: car.brightness,
             modules: (mods || []).map((m) => ({ id: amb.key(m), name: m.name, zone: m.zone, fault: m.fault })) },
         seats: { pos: mover.pos, moving: mover.motion ? { seat: mover.motion.seat, axis: mover.motion.axis } : null, job: busyJob,
@@ -743,6 +825,11 @@ function main() {
     function request(c, q) {
         if (shuttingDown && q.op !== 'get' && q.op !== 'stop') {
             c.write(JSON.stringify({ error: 'service shutting down' }) + '\n'); return;
+        }
+        if (q.op === 'xdrive') {
+            if (c.root !== true) { c.write(JSON.stringify({ xdrive: { id: q.id, ok: false, on: null, why: 'root', error: 'root only', state: null } }) + '\n'); return; }
+            xdrive.run(q.on).then((r) => c.write(JSON.stringify({ xdrive: Object.assign({ id: q.id }, r) }) + '\n'));
+            return;
         }
         const seatOk = q.seat === 'driver' || q.seat === 'passenger';
         if (q.op === 'diag') {
@@ -781,7 +868,7 @@ function main() {
             if (car.ambientOn === null) pollAmbient();
             saveSoon(); lightSoon(); push();
         } else if (q.op === 'jog' && seatOk && seat.AXES.indexOf(q.axis) >= 0 && (q.dir === 1 || q.dir === -1)) {
-            if (!busyJob) mover.jog(q.seat, q.axis, q.dir);
+            if (!busyJob && !xdrive.busy()) mover.jog(q.seat, q.axis, q.dir);   // 0.6.14: a silent DSC would hold up its STOP
         } else if (q.op === 'stop') mover.halt();
         else if (q.op === 'memory' && seatOk && [0, 1, 2].indexOf(q.slot) >= 0) {
             const m = data.memories[q.seat];          // the driver's: the column too
@@ -797,7 +884,7 @@ function main() {
         else c.write(JSON.stringify(status()) + '\n');
     }
     try { fs.unlinkSync(CTL); } catch (e) { /* none yet */ }
-    const srv = net.createServer((c) => {
+    const client = (c) => {
         clients.add(c);
         let buf = '';
         c.setEncoding('utf8');
@@ -816,9 +903,15 @@ function main() {
         c.write(JSON.stringify(status()) + '\n');
         // an app opened with a seat still unknown: asked again (at most every 20 s; issue #29: never asked again before)
         if (!shuttingDown) SEATS.filter((s) => !mover.axes(s).length).forEach((s) => mover.probe(s));
-    });
+    };
+    const srv = net.createServer(client);
     srv.on('error', (e) => log('control socket: ' + e.message));
     srv.listen(CTL, () => { try { fs.chmodSync(CTL, 0o666); } catch (e) { log('control socket: ' + e.message); } });
+    // 0.6.14: the same for root's programs only, and the xDrive switch only here. Made 0600 (umask), nobody else can connect at any time
+    try { fs.unlinkSync(ROOT_CTL); } catch (e) { /* none yet */ }
+    const rootSrv = net.createServer((c) => { c.root = true; client(c); }), mask = process.umask(0o177);
+    rootSrv.on('error', (e) => log('root socket: ' + e.message));
+    try { rootSrv.listen(ROOT_CTL); } finally { process.umask(mask); }
 
     subscribe();
     setInterval(pollAmbient, 30000);
@@ -857,7 +950,7 @@ function main() {
         (async () => {
             // Mover.busy remains true until its existing STOP sends settle.
             // Drain active ambient work too before releasing its owned output.
-            while (mover.busy || mover.next || busyJob || autoRun || writing) await new Promise(r => setTimeout(r, 20));
+            while (mover.busy || mover.next || busyJob || autoRun || writing || xdrive.busy()) await new Promise(r => setTimeout(r, 20));
             const failed = mover.stopFailures > failures;
             // 0.6.12: the listed lights, then every light of a bus (NAD 0; its failure only logged)
             if (lit && mods) await Promise.all(mods.map(m =>
