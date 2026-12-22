@@ -95,7 +95,8 @@ That link is gone: remove that source, then add `IterioDev/car-apps` as above. I
 > lights, TRACK, *Start in M SPORT* (0.3.3), other flash colours, the app's picker and settings pages, and 0.3.7's
 > fixes (seat heating in the AUTO program, ventilation shown only once seen, M setups ending with the car switched
 > off, no shift lights on M cars), 0.3.8 (the HMI's own shortcut icons), 0.3.9 (the strip 15 s after a start, a
-> solid phone icon) and 0.4.0 (the right-hand drive setting).
+> solid phone icon), 0.4.0 (the right-hand drive setting) and 0.9.0's seat icon spots for cars that are not M cars
+> (taken from the HMI's own files).
 
 An iDrive 8.5-style strip drawn over the climate bar, there from 15 s after the head unit starts (or wakes) with the HMI up, so
 not over the black start screen or the M start animation, and from then on always (also over the reversing camera):
@@ -113,6 +114,9 @@ not over the black start screen or the M start animation, and from then on alway
 - **Steering wheel heating** at the bar's far left, one tap on / off.
 - **Right-hand drive:** set *Steering wheel* to *Right* on the app's Climate page (default *Left*): the driver's
   seat buttons move to the right-hand spots, the passenger's to the left, and the wheel button to the bar's far right.
+- **BMW or BMW M** (tool 0.9.0, app 1.7.0): the HMI draws its seat icons in slightly different spots on M cars. Set
+  *Car* on the app's Climate page to *BMW* (the default) or *BMW M*. On an M car, update both, then pick *BMW M* once.
+  If the seat icons show twice, switch it.
 - **Ambient light flash** (on unless switched off in the app): when seat or steering wheel heating goes on, the
   ambient light turns red for 5 s, for ventilation blue, then back to your colour; from the strip, the climate menu
   or the seat buttons alike. The colours are picked in the app by their number in the car's ambient light menu
