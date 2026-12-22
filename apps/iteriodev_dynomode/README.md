@@ -2,7 +2,9 @@
 
 For an xDrive G-series car on a 2WD dynamometer: switches the front axle off through the DSC's own switch for the current ignition cycle (clears at the next ignition), standing still with the ignition on; tried with the engine running, the app asks for the engine off if the DSC needs it. Shows the mode the transfer case reports, the DSC's variant, the engine state, and live engine/front-axle torque while the screen is open.
 
-Version 1.3.1 · iDrive 8 only · package `iteriodev_dynomode` · [all apps and how to install](../../README.md)
+Version 1.3.2 · iDrive 8 only · package `iteriodev_dynomode` · [all apps and how to install](../../README.md)
+
+1.3.2: with the engine running, "Needs the engine off" now shows only after the DSC refuses the switch command itself with NRC 22 or 33. Before, a busy DSC, no reply or any other refusal from the DSC showed it too, and *2WD now* was then not tried again with the engine running until the app restarted. Those now show their own text and can be tapped again. With the engine off nothing changes. Not car-tested yet.
 
 1.3.1: the front axle torque was shown 4 times too high (the transfer case sends it in steps of 0.25 Nm); the front share is removed because it did not include the gear ratio. The 2WD switch is unchanged. The torque is not compared with a known value on a car yet.
 
