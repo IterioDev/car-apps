@@ -14,14 +14,19 @@ function fixture(options) {
     let now = 100000, sequence = 0;
     const timers = [], calls = [], logs = [], module = { exports: {} };
     const data = { ambient: ambient.settings(null, { on: options.on === undefined ? false : options.on, rgb: [7, 8, 9], bright: 50 }) };
-    const car = { mode: 1, ambientOn: true };
+    const car = { mode: 1, ambientOn: true, cond: 5 };
     const state = { inside: true, read: options.read, write: options.write };
     const buses = [{ name: 'lin1', read: [1, 1] }, { name: 'lin2', read: [1, 2] }];
     const context = { module, shuttingDown: false, READ_MS: 15000, Date: class extends Date { static now() { return now; } }, data, car,
         setTimeout: (fn, ms) => { const t = { fn, at: now + ms, id: ++sequence, active: true }; timers.push(t); return t; },
         clearTimeout: t => { if (t) t.active = false; },
         inCar: () => state.inside, push: () => {}, save: () => {}, log: line => logs.push(line),
-        diag: { send: async (unit, sid, payload) => {
+        diag: { send: async (unit, sid, payload, ms, cleanup, low, gate) => {
+            if (gate && options.queued) {
+                options.queued(car);
+                const why = gate();
+                if (why) throw Error(why);
+            }
             calls.push({ unit, sid, payload: Array.from(payload), at: now });
             if (sid !== 0x22) return state.write ? state.write(Array.from(payload)) : [];
             if (payload[0] === 0xf1) return options.index || [];
@@ -73,15 +78,51 @@ test('BCP lights: verify the gateway index, use its buses for colour and release
     eq(other.reads().length, 3);
     eq(other.writes().length, 0);
 });
-// 0.6.3 (customer M8 2026-11-19: off, the app listed no zones): off, the lights are looked for once (both buses), never
-// again, nothing written
+test('passive BCP inventory waits for occupancy, never for a colour request', async () => {
+    const t = fixture({ index: [0x62, 0xf1, 0x50, 15, 40, 176], read: (p, unit) => {
+        if (unit === 64) throw Object.assign(Error('gateway'), { gateway: true });
+        return ambient.parse([0x62, 0xda, 0x5f, p[1] === 1 ? 5 : 20, 1, 2, 3, 80, 0, 0, 0, 0, 0], 'lin' + p[1]);
+    } });
+    t.car.ambientOn = t.car.cond = null;
+    await t.apply(true);
+    eq(t.reads().map(c => c.unit), [64, 64]);
+    t.car.cond = 5;
+    await t.apply(true);
+    eq(t.api.state().modules.length, 2);
+    eq(t.api.state().modules.some(m => m.zone === 'roof'), false);
+    t.data.ambient.on = true;
+    await t.apply(true);
+    eq(t.writes().length, 0);
+    t.car.ambientOn = true;
+    await t.apply(true);
+    eq(t.writes().map(c => c.unit), [16, 16]);
+});
+test('a queued colour cancelled at dispatch needs no release', async () => {
+    const t = fixture({ on: true, read: modules, queued: car => { car.ambientOn = false; } });
+    await t.apply(true);
+    await t.apply(true);
+    eq(t.writes().length, 0);
+    eq(t.api.state().lit, false);
+});
+test('native light requires occupancy and stops the round on loss of status', async () => {
+    const t = fixture({ on: true, read: modules, write: () => { t.car.ambientOn = null; } });
+    t.car.nativeSeen = true;
+    t.car.cond = null;
+    await t.apply(true);
+    eq(t.writes().length, 0);
+    t.car.cond = 8;
+    await t.apply(true);
+    eq(t.writes().length, 1);
+    await t.apply(true);
+    eq(t.writes().slice(1).map(c => c.payload[1]), [0, 0]);
+});
 test('disabled startup discovers once, no retries over one minute', async () => {
     const t = fixture(); await t.apply(true); await t.advance(60000);
-    eq(t.reads().length, 2); eq(t.writes().length, 0); eq(t.api.state().writing, false);
+    eq(t.reads().length, 3); eq(t.writes().length, 0); eq(t.api.state().writing, false);
 });
 test('repeated disabled renewals and scheduled UI updates do not discover again', async () => {
     const t = fixture(); for (let i = 0; i < 4; i++) await t.apply(true);
-    t.api.lightSoon(); await t.advance(1000); eq(t.reads().length, 2); eq(t.api.state().force, false);
+    t.api.lightSoon(); await t.advance(1000); eq(t.reads().length, 3); eq(t.api.state().force, false);
 });
 test('enabled override still discovers and retries missing buses', async () => {
     const t = fixture({ on: true }); await t.apply(true); eq(t.reads().length, 3);
@@ -92,7 +133,7 @@ test('disabling override prevents previously scheduled discovery retries', async
     await t.advance(60000); eq(t.reads().length, 3); eq(t.writes().length, 0); eq(t.api.state().lit, false);
 });
 test('hardware light OFF and absent cabin readiness: one discovery, no writes, no retries', async () => {
-    const a = fixture({ on: true }); a.car.ambientOn = false; await a.apply(true); await a.advance(60000); eq([a.reads().length, a.writes().length], [2, 0]);
+    const a = fixture({ on: true }); a.car.ambientOn = false; await a.apply(true); await a.advance(60000); eq([a.reads().length, a.writes().length], [3, 0]);
     const b = fixture({ on: true }); b.state.inside = false; await b.apply(true); await b.advance(60000); eq([b.reads().length, b.writes().length], [2, 0]);
 });
 test('losing hardware/readiness prevents pending rediscovery', async () => {
@@ -139,11 +180,11 @@ test('explicit OFF releases owned modules without new discovery', async () => {
 });
 // 0.6.4 (customer M8 2026-11-20): the buses silent at a start while off (car asleep) -> 0 modules all boot
 test('buses silent while off: looked for again once wanted', async () => {
-    const t = fixture(); await t.apply(true); eq([t.reads().length, t.api.state().modules.length], [2, 0]);
-    await t.advance(3600000); eq(t.reads().length, 2);                // off: no looking meanwhile
+    const t = fixture(); await t.apply(true); eq([t.reads().length, t.api.state().modules.length], [3, 0]);
+    await t.advance(3600000); eq(t.reads().length, 3);                // off: no looking meanwhile
     t.state.read = modules; t.data.ambient.on = true; await t.apply(true);
-    eq(t.reads().length, 4); eq(t.writes().length, 2); eq(t.api.state().lit, true);
-    await t.advance(120000); await t.apply(true); eq(t.reads().length, 4);  // all buses answered: no more looking
+    eq(t.reads().length, 5); eq(t.writes().length, 2); eq(t.api.state().lit, true);
+    await t.advance(120000); await t.apply(true); eq(t.reads().length, 5);  // all buses answered: no more looking
 });
 // 0.6.5 (customer M8 2026-11-20): front footwells "faulty" from a read while the car was off, clean later
 const faulty = (n) => (payload) => [{ bus: 'lin' + payload[1], nad: payload[1], name: 'fixture', zone: 'front', bright: 30,

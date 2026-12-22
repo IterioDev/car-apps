@@ -40,8 +40,72 @@ function fixture(){
  const spawn=()=>{const c=new EE();c.stdout=new EE();c.stdin=new EE();c.stdin.write=l=>c.lines.push(l.trim());c.lines=[];c.kill=()=>{c.killed=true;};children.push(c);return c;};
  const req=id=>{if(id==='fs')return fakefs;if(id==='net')return {createServer:()=>server};if(id==='path')return path;if(id==='child_process')return {spawn};if(id==='./ambient')return require('./ambient');if(id==='./uds')return {Uds:FakeUds};if(id==='./seat')return {Mover,AXES:['SLV']};throw Error(id);};
  const mod={exports:{}};const context={module:mod,require:req,__dirname:root,Buffer,console:{log:l=>logs.push(l)},Date:class extends Date{static now(){return now;}},process:{argv:[],env:{},on:()=>{},exit:c=>{exited=c;}},setInterval:()=>1,setTimeout:(fn,ms)=>{const t={fn,ms,active:true};timers.push(t);return t;},clearTimeout:t=>{if(t)t.active=false;}};
- const marker='    subscribe();\n    setInterval';ok(service.includes(marker));const s=service.replace(marker,'    module.exports.hooks={shutdown,request,hmi,subscribe,poll,door,cond,mover,diag,data};return;\n    setInterval');vm.runInNewContext(s,context,{filename:'fake-service.js'});
+ const marker='    subscribe();\n    setInterval';ok(service.includes(marker));const s=service.replace(marker,'    module.exports.hooks={shutdown,request,hmi,subscribe,refreshAmbient,pollAmbient,status,car,canLight,poll,door,cond,mover,diag,data};return;\n    setInterval');vm.runInNewContext(s,context,{filename:'fake-service.js'});
  const h=mod.exports.hooks;return {h,commands,children,timers,logs,writes,advance:ms=>{now+=ms;},exited:()=>exited,halted:()=>halted,request:q=>{let reply;h.request({write:s=>{reply=JSON.parse(s);}},q);return reply;}};
+}
+async function ambientConnection() {
+ const f = fixture();
+ const status = () => f.h.status().state.ambient;
+ const reply = async (line, result) => {
+    const c = f.children[f.children.length - 1];
+    eq(c.lines.shift(), line);
+    c.stdout.emit('data', result + '\n');
+    await ticks();
+ };
+ const connect = async () => {
+    f.h.refreshAmbient();
+    if (f.children.length === 1) await reply('sub 0xb512 1 1 1 0x8003', 'ok');
+    await reply('sub 0xb09e 1 1 1 0x8003 0x8017 0x8005', 'ok');
+ };
+ await connect();
+ await reply('call 0xb09e 1 3 1', 'error absent');
+ await reply('call 0xb512 1 3 1', 'ok 0000000000000001');
+ eq(status().carOn, true);
+ f.h.refreshAmbient();
+ await reply('call 0xb512 1 3 1', 'ok 0000000000000001');
+ f.children[0].stdout.emit('data', 'ev 0xb09e 0x8003 01\nev 0xb09e 0x8005 0004\n');
+ eq(status().profile, 4);
+ f.h.refreshAmbient();
+ await reply('call 0xb09e 1 3 1', 'ok 01');
+ await reply('call 0xb09e 1 23 1', 'ok 78');
+ await reply('call 0xb09e 1 29 1', 'ok 000d');
+ eq([status().profile, status().brightness], [13, 120]);
+ f.h.refreshAmbient();
+ await reply('call 0xb09e 1 3 1', 'ev 0xb09e 0x8003 00\nok 01');
+ await reply('call 0xb09e 1 23 1', 'ev 0xb09e 0x8017 50\nok 78');
+ await reply('call 0xb09e 1 29 1', 'ev 0xb09e 0x8005 0004\nev 0xb512 0x8003 0000000000000001\nok 000d');
+ eq([status().carOn, status().profile, status().brightness], [false, 4, 80]);
+ f.h.refreshAmbient();
+ await reply('call 0xb09e 1 3 1', 'error absent');
+ eq([status().carOn, status().profile], [null, null]);
+ await f.h.refreshAmbient();
+ eq(f.children[0].lines.length, 0);
+ f.children[0].emit('exit', 1);
+ await connect();
+ await reply('call 0xb09e 1 3 1', 'ok 01');
+ eq(status().carOn, true);
+ f.children[1].emit('exit', 1);
+ eq(status().carOn, null);
+ eq(f.commands.some(c => c.sid !== 0x22), false);
+ const absent = fixture();
+ absent.h.pollAmbient();
+ eq(absent.children.length, 0);
+ absent.h.data.ambient.on = true;
+ absent.h.pollAmbient();
+ eq(absent.children.length, 1);
+ const legacy = fixture();
+ const h = legacy.h;
+ const pending = h.hmi('sub fake');
+ const child = legacy.children[0];
+ child.stdout.emit('data', 'ok\nev 0xb512 0x8003 0000000000000001\n');
+ await pending;
+ eq(h.canLight(), true);
+ h.cond('0a000112020102');
+ eq(h.canLight(), false);
+ child.emit('exit', 1);
+ eq(h.car.cond, 1);
+ h.car.ambientOn = true;
+ eq(h.canLight(), false);
 }
 async function serviceGates(){
  const f=fixture();f.h.shutdown();f.h.shutdown();eq(f.halted(),1);eq(f.exited(),0);
@@ -55,4 +119,4 @@ async function serviceGates(){
  const q=fixture();q.h.mover.busy=true;const first=q.h.hmi('call ordinary in-flight'),pending=q.h.hmi('call queued motor');q.h.shutdown();const stop=q.h.hmi('call STOP',false,true);await ticks();eq(await pending,'error service shutting down');eq(q.children[0].lines.length,1);q.children[0].stdout.emit('data','ok\n');await first;await ticks();eq(q.children[0].lines[1],'call STOP');q.children[0].stdout.emit('data','ok\n');await stop;
  q.children[0].emit('exit',1);eq(q.timers.some(t=>t.ms===2000),false);eq(await q.h.hmi('call STOP again',false,true),'error service shutting down');eq(q.children.length,1);
 }
-(async()=>{await stopping(false,false,false,false);await stopping(false,true,false,false);await stopping(true,false,false,false);await stopping(false,false,true,false);await stopping(false,true,false,true);await stopping(false,false,false,false,true);await transport();await serviceGates();const unit=fs.readFileSync(path.join(root,'iteriodev-comfort.service'),'utf8');ok(unit.includes('TimeoutStopSec=25s'));clearTimeout(watch);console.log('shutdown: '+checks+' assertions passed (fake vehicle/process/time only)');})().catch(e=>{clearTimeout(watch);console.error(e.stack);process.exitCode=1;});
+(async()=>{await stopping(false,false,false,false);await stopping(false,true,false,false);await stopping(true,false,false,false);await stopping(false,false,true,false);await stopping(false,true,false,true);await stopping(false,false,false,false,true);await transport();await ambientConnection();await serviceGates();const unit=fs.readFileSync(path.join(root,'iteriodev-comfort.service'),'utf8');ok(unit.includes('TimeoutStopSec=25s'));clearTimeout(watch);console.log('shutdown: '+checks+' assertions passed (fake vehicle/process/time only)');})().catch(e=>{clearTimeout(watch);console.error(e.stack);process.exitCode=1;});
