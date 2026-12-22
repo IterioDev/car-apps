@@ -2,7 +2,9 @@
 
 Move the driver and passenger seats from the central display, also while driving (as with the seats' own switches, for a passenger who can't reach theirs), both on one page: each seat seen from the side with its controls round it (fore / aft, height, backrest, tilt and headrest, while you hold them), three memories per seat under it (for cars without memory buttons too), the Gentleman button (parked only) that moves the passenger seat out of the way and back, and Easy exit for both front seats: the seat (and on the driver's side an electric steering column) moves to your own getting-out position when its door opens with the car standing, and back once the door is shut (the driver's with the car on, the passenger's with someone seated). The seat's own switches always win. Needs the Comfort tool (the Store installs it with the app).
 
-Version 1.6.6 · iDrive 7 and 8 · package `iteriodev_seats` · [all apps and how to install](../../README.md)
+Version 1.6.7 · iDrive 7 and 8 · package `iteriodev_seats` · [all apps and how to install](../../README.md)
+
+1.6.7: a smaller icon in the apps menu, so iDrive 7's red selection box shows around it (issue #71). Nothing else changed.
 
 1.6.6: can be saved as a shortcut on iDrive 7 (select the app in the apps menu, then hold a favourite button), from the head unit's next start after the update. Nothing else changed; not tried on a car yet.
 

@@ -2,7 +2,9 @@
 
 Keeps the car's cameras recording and saves a clip when you ask; watch, lock, delete and copy clips to a USB stick while the car stands still. Over 4 GB the oldest unlocked clips are replaced. The Store installs the Drive Recorder player with it.
 
-Version 2.5.4 (player `iteriodev-drplay` 1.2.6) · iDrive 7 and iDrive 8 · package `oap-driverecorder-next` · [all apps and how to install](../../README.md)
+Version 2.5.5 (player `iteriodev-drplay` 1.2.6) · iDrive 7 and iDrive 8 · package `oap-driverecorder-next` · [all apps and how to install](../../README.md)
+
+2.5.5: records again after the car has slept (issue #23). When the car woke up, the camera unit was off again, and the app did not ask for the cameras until a parking view had opened and closed. It now asks again about 5 seconds after the wake, then every 15 seconds until the camera unit accepts, and never over a parking view, another app's view or the car's own crash recording. A camera unit that refuses every request is now named as the cause on the Record page: the older ICAM2 V1 (HWEL 0000207D) has no recorder mode (issue #43). The icon in the apps menu is smaller, so iDrive 7's red selection box shows around it (issue #71). Not tried on a car yet.
 
 2.5.4: on cars whose camera unit ignores the usual camera request (some iDrive 7 cars, where other dashcam apps worked and this one did not), the app now asks the camera unit itself, and remembers the way that worked. It never takes the cameras over a parking view or another app. Not tried on a car yet.
 
