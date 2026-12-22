@@ -1,8 +1,10 @@
 # Dyno Mode
 
-For an xDrive G-series car on a 2WD dynamometer: switches the front axle off through the DSC's own switch for the current ignition cycle (clears at the next ignition), standing still with the ignition on; tried with the engine running, the app asks for the engine off if the DSC needs it. Shows the mode the transfer case reports, the DSC's variant, the engine state, and live engine/front-axle torque with the front share while the screen is open.
+For an xDrive G-series car on a 2WD dynamometer: switches the front axle off through the DSC's own switch for the current ignition cycle (clears at the next ignition), standing still with the ignition on; tried with the engine running, the app asks for the engine off if the DSC needs it. Shows the mode the transfer case reports, the DSC's variant, the engine state, and live engine/front-axle torque while the screen is open.
 
-Version 1.3.0 · iDrive 8 only · package `iteriodev_dynomode` · [all apps and how to install](../../README.md)
+Version 1.3.1 · iDrive 8 only · package `iteriodev_dynomode` · [all apps and how to install](../../README.md)
+
+1.3.1: the front axle torque was shown 4 times too high (the transfer case sends it in steps of 0.25 Nm); the front share is removed because it did not include the gear ratio. The 2WD switch is unchanged. The torque is not compared with a known value on a car yet.
 
 1.3.0: live torque — engine torque at the crank from one multi-PID OBD request, front-axle torque and the front share from the transfer case, polled at 1 Hz while the screen is open; the status panel grows to seven rows.
 
