@@ -4,10 +4,10 @@ Live adjustments for an MHD- or MG Flasher-tuned DME, one tab per tune: switch e
 
 Version 1.3.0 · iDrive 8 only · package `iteriodev_liveadjust` · [all apps and how to install](../../README.md)
 
-1.3.0: on the MHD tab the active map and MHD's flap setting are read from the DME while the screen shows, so they are there without a press and follow a change made in MHD's own menu. For a multi-map tune on DME software 5C64 or 5D55; on any other DME nothing changed.
+1.3.0: on the MHD tab the active map and MHD's flap setting are read from the DME while the screen shows, so they are there without a press and follow a change made in MHD's own menu. Over the map buttons it shows each map's fuel and power, for an MHD multi-map; for a custom tune, its name. For a multi-map tune on DME software 5C64 or 5D55; on any other DME nothing changed.
 
 > [!NOTE]
-> Car-tested: the engine map switch standing still (MHD). Reading the map and flap setting (1.3.0), switching while driving (1.1.1), Max Cooling, MHD's own flap control, the 1.1.x screens and the whole MG Flasher tab (1.2.0) are not tested on a car yet.
+> Car-tested: the engine map switch standing still (MHD). Reading the map, flap setting and tune name (1.3.0), switching while driving (1.1.1), Max Cooling, MHD's own flap control, the 1.1.x screens and the whole MG Flasher tab (1.2.0) are not tested on a car yet.
 
 The MG Flasher tab (Custom Code 6.9 or later) sends the requests MG Flasher's own Android app sends, as found by mlurker's [bmw-idrive7-advokat](https://github.com/mlurker/bmw-idrive7-advokat) (MIT): `2E 69 45` map slot, `2E 69 46` burble slot, `2E 69 47` Max Cooling, each with the value and a checksum. Changing tabs sends nothing; the tab you picked last opens next time.
 

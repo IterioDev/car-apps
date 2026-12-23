@@ -51,7 +51,9 @@ MHD tab:
 - **Engine map 1-4** (MHD): at any time, also while driving (from 1.1.1), as MHD itself switches maps on the fly from
   the cruise control buttons. The DME has to echo the request back, or the screen says why it wasn't switched. From
   1.3.0 the active map is read from the DME while the screen shows (a multi-map tune, DME software 5C64 or 5D55); on
-  another DME the screen shows the map it accepted. The engine light may flash while the map changes; MHD does that.
+  another DME the screen shows the map it accepted. Over the map buttons: each map's fuel and power, from the tune's
+  name (an MHD multi-map); a custom tune's name shows in the map's line. The engine light may flash while the map
+  changes; MHD does that.
 - **Max Cooling** (MHD): at any speed, accepted the same way. *On* only with the engine running (over 500 rpm);
   *Off* any time, and shown until you switch it on.
 - **Exhaust flap**, at any speed. On an MHD DME through MHD's own flap control: *Open* / *Close* hold while you drive,
