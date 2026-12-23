@@ -49,16 +49,16 @@ car-tested yet.
 MHD tab:
 
 - **Engine map 1-4** (MHD): at any time, also while driving (from 1.1.1), as MHD itself switches maps on the fly from
-  the cruise control buttons. The DME has to echo the request back, or the screen
-  says why it wasn't switched. MHD reports no active map, so the screen shows the map the DME accepted, not one it
-  read back. The engine light may flash while the map changes; MHD does that.
+  the cruise control buttons. The DME has to echo the request back, or the screen says why it wasn't switched. From
+  1.3.0 the active map is read from the DME while the screen shows (a multi-map tune, DME software 5C64 or 5D55); on
+  another DME the screen shows the map it accepted. The engine light may flash while the map changes; MHD does that.
 - **Max Cooling** (MHD): at any speed, accepted the same way. *On* only with the engine running (over 500 rpm);
   *Off* any time, and shown until you switch it on.
-- **Exhaust flap**, at any speed. On an MHD DME through MHD's own flap control: *Open* / *Close* hold while you
-  drive, until you tap another button (*OEM* hands it back to the tune). Without MHD, BMW's own DME job: the regulated
-  flap (DID 611E, e.g. S58) or the plain one (DID 60FD), picked per car; *Open* / *Close* then hold for about 20 s or
-  until the car moves, and the DME controls the flap again. The flap position is read from the DME every 2 s while the
-  screen shows. A DME without an electric flap shows *NONE*.
+- **Exhaust flap**, at any speed. On an MHD DME through MHD's own flap control: *Open* / *Close* hold while you drive,
+  until you tap another button (*OEM* hands it back to the tune); from 1.3.0 MHD's own setting is read with the map.
+  Without MHD, BMW's own DME job: the regulated flap (DID 611E, e.g. S58) or the plain one (DID 60FD), picked per car;
+  *Open* / *Close* then hold for about 20 s or until the car moves, and the DME controls the flap again. The flap
+  position is read from the DME every 2 s while the screen shows. A DME without an electric flap shows *NONE*.
 - A DME without MHD refuses map and cooling: after the first refusal the screen shows *MHD not found* and greys both out (the flap still works through BMW's job).
 
 MG Flasher tab (Custom Code 6.9 or later; from 1.2.0). The requests are the ones MG Flasher's own Android app sends,
