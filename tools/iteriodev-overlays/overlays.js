@@ -53,9 +53,11 @@ const OFFSETS = [0, 3000];                   // an app's RHMI application agains
 // screen px. A BMW M's bar (settings.bar 'm'), the M4's (screenshots 2026-11-02 / -03): temperatures 365-843 | 1987-2465, CLIMATE MENU 1386-1495.
 // The HMI's seat buttons are 120 px wide, their accent line at y 99-104 of the bar, and the icon sits ICON_DX right of
 // the button's centre on every button (not mirrored): heat 864-983 (21 px right of a temperature), ventilation
-// 222-341 / 1844-1963 (24 px left of one), measured with the HMI's own icons on; passenger heat by the driver's
+// 222-341 / 1844-1963 (24 px left of one), measured with the HMI's own icons on; passenger heat by the driver's.
+// The accent line ends in a slant that reaches 123 px at its top (car-apps issue 85), so ours are 123 px wide
 const LAYOUT = { x: 0, y: 840, w: 2880, h: 120, slots: [1055, 1200, 1540, 1685], slotW: 140, buttonW: 120, recircW: 102,
     buttons: { 'driver.wheel': 0, 'driver.recirc': 120, 'driver.cool': 222, 'driver.heat': 864, 'passenger.cool': 1844, 'passenger.heat': 2486 },
+    seatW: 123, seat: { heat: { icon: 84, line: 0, lineW: 123 }, cool: { icon: 84, line: 0, lineW: 123 } },
     iconY: 54, lineY: 99, lineH: 6 };             // the HMI's 84 px icon: top at 12 of the bar (IconPosZ 24, the M4's screenshot)
 const ICON_DX = 24;
 // a BMW's bar (settings.bar 'bmw', the default): the HMI draws the same icons elsewhere, so the M spots showed every seat
@@ -275,10 +277,10 @@ function loadData(file) {
         mcar: j.mcar === true, msplit: j.msplit === true, vents };
 }
 /* 0.3.5 and older had one switch for all seat buttons and one for the wheel; the per-button choice replaces them (the
- * app shows only that): a switch that was off turns its buttons 'off' */
+ * app shows only that): a switch that was off turns its buttons 'off' (recirculation is newer: neither was its switch) */
 function migrate(set, old) {
     if (!old || typeof old !== 'object' || old.show) return set;
-    if (old.seats === false) BUTTON_KEYS.filter((k) => k !== 'driver.wheel').forEach((k) => { set.show[k] = 'off'; });
+    if (old.seats === false) BUTTON_KEYS.filter((k) => k !== 'driver.wheel' && k !== 'driver.recirc').forEach((k) => { set.show[k] = 'off'; });
     if (old.wheel === false) set.show['driver.wheel'] = 'off';
     set.seats = set.wheel = true;
     return set;
@@ -405,8 +407,8 @@ function spot(L, key, side) {
     if (kind === 'recirc') return side === 'right' ? L.w - L.buttons[key] - L.recircW : L.buttons[key];
     return L.buttons[`${spotSeat(seat, side)}.${kind}`];
 }
-/* the recirculation button is narrower than the seat buttons (it sits in the gap between the wheel and the vent spot); a
- * BMW's seat buttons are wider than the wheel's (LAYOUT_BMW) */
+/* the recirculation button is narrower than the seat buttons (it sits in the gap between the wheel and the vent spot); the
+ * seat buttons are wider than the wheel's (seatW) */
 const widthOf = (L, key) => (key === 'driver.recirc' ? L.recircW : key === 'driver.wheel' ? L.buttonW : L.seatW || L.buttonW);
 /* the seat / wheel buttons to show, [{ key, x }]: per button the user's choice ('on' / 'off'), on 'auto' what the car has;
  * the old master switches (seats, wheel) still hide theirs */
@@ -414,8 +416,8 @@ function buttons(L, st, set) {
     const want = (key, have) => (set.show[key] === 'on' || (set.show[key] !== 'off' && have));
     const out = [];
     if (set.wheel && want('driver.wheel', st.wheel.have)) out.push({ key: 'driver.wheel', x: spot(L, 'driver.wheel', set.side) });
-    // owner 2026-12-15: always on the bar when the car reports recirculation - no AUTO / ON / OFF setting, no app row
-    if (st.recirc.have) out.push({ key: 'driver.recirc', x: spot(L, 'driver.recirc', set.side) });
+    // recirculation: shown when the car reports it, unless switched off in the app (issue 85); 'on' forces nothing
+    if (st.recirc.have && set.show['driver.recirc'] !== 'off') out.push({ key: 'driver.recirc', x: spot(L, 'driver.recirc', set.side) });
     if (set.seats) {
         for (const seat of seats.SEATS) {
             for (const kind of ['cool', 'heat']) {
@@ -1051,12 +1053,13 @@ function test() {
         shift: shift.DEFAULTS });
     // per-button choice: 'on' shows what the car doesn't report, 'off' hides what it does (an M2 without ventilation that
     // reports it: the client's car, 2026-11-04); bad values are ignored
-    const s3 = mergeSettings(SETTINGS, { show: { 'driver.cool': 'off', 'passenger.cool': 'off', 'driver.wheel': 'maybe', x: 'on', 'driver.recirc': 'off' } });   // recirc has no show setting
-    assert.strictEqual(keys(all, s3), 'driver.wheel@0 driver.recirc@120 driver.heat@864 passenger.heat@2486');
+    const s3 = mergeSettings(SETTINGS, { show: { 'driver.cool': 'off', 'passenger.cool': 'off', 'driver.wheel': 'maybe', x: 'on', 'driver.recirc': 'off' } });
+    assert.strictEqual(keys(all, s3), 'driver.wheel@0 driver.heat@864 passenger.heat@2486');
     assert.strictEqual(keys(heatOnly, mergeSettings(SETTINGS, { show: { 'driver.wheel': 'on', 'passenger.heat': 'off' } })), 'driver.wheel@0 driver.heat@864');
     // the old master switches: off -> that group 'off', switches back on (the app no longer shows them); new files keep theirs
     const mg = migrate(mergeSettings(SETTINGS, { seats: false, wheel: true }), { seats: false, wheel: true });
-    assert.deepStrictEqual([mg.seats, mg.wheel, mg.show['driver.heat'], mg.show['passenger.cool'], mg.show['driver.wheel']], [true, true, 'off', 'off', 'auto']);
+    assert.deepStrictEqual([mg.seats, mg.wheel, mg.show['driver.heat'], mg.show['passenger.cool'], mg.show['driver.wheel'], mg.show['driver.recirc']],
+        [true, true, 'off', 'off', 'auto', 'auto']);
     assert.strictEqual(migrate(mergeSettings(SETTINGS, { seats: false, show: {} }), { seats: false, show: {} }).seats, false);
     // M car: the user's choice wins over what was found
     const car = (c) => mergeSettings(SETTINGS, { mmode: { car: c } });
@@ -1141,7 +1144,7 @@ function test() {
     const at4 = (px, x, y, w) => Array.from(px.slice((y * (w || LAYOUT.buttonW) + x) * 4, (y * (w || LAYOUT.buttonW) + x) * 4 + 4));
     const heatOn = btn('heat', 2, 3), coolOn = btn('cool', 1, 3), heatOff = btn('heat', 0, 3), wheelOn = btn('wheel', 1, 1);
     assert.deepStrictEqual(at4(heatOn, 0, LAYOUT.lineY), RED.concat(255), 'heat on: red line from the button\'s left');
-    // the level: 3 segments of 36 px, 6 px apart (0-35, 42-77, 84-119); the gaps the bar's colour (the HMI's line hidden)
+    // the level: 3 segments of 37 px, 6 px apart (0-36, 43-79, 86-122); the gaps the bar's colour (the HMI's line hidden)
     assert.deepStrictEqual([at4(heatOn, 50, LAYOUT.lineY), at4(heatOn, 100, LAYOUT.lineY), at4(heatOn, 38, LAYOUT.lineY)],
         [RED.concat(255), DIM_SEG.concat(255), BAR_BG.concat(255)], 'heat 2 of 3: two red segments, one dim');
     assert.deepStrictEqual([at4(coolOn, 0, LAYOUT.lineY + 5), at4(coolOn, 60, LAYOUT.lineY)], [BLUE.concat(255), DIM_SEG.concat(255)], 'vent 1 of 3');
@@ -1158,6 +1161,14 @@ function test() {
         for (let x = 0; x < SW; x++) if (px[(y * SW + x) * 4 + 3]) xs.push(x);
         return [xs[0], xs[xs.length - 1]];
     };
+    // an M car's: the HMI's line ends in a slant 123 px from its start (issue 85): no corner of it left at any level; the
+    // 84 px icon from column 42 of the button
+    ['heat', 'cool'].forEach((kind) => [1, 2, 3, 4].forEach((level) => {
+        const W = widthOf(LAYOUT, 'driver.' + kind), px = Buffer.alloc(W * LAYOUT.h * 4);
+        drawButton(px, LAYOUT, kind, { w: 84, h: 84, data: Buffer.alloc(84 * 84 * 4, 255) }, level, false, 4, W);
+        for (let y = LAYOUT.lineY; y < LAYOUT.lineY + LAYOUT.lineH; y++) for (let x = 0; x < 123; x++) assert.strictEqual(px[(y * W + x) * 4 + 3], 255);
+        assert.deepStrictEqual([41, 42].map((x) => at4(px, x, LAYOUT.iconY, W)[3]), [0, 255]);
+    }));
     const from = (key, e) => e.map((x) => x + LAYOUT_BMW.buttons[key]);
     assert.deepStrictEqual([from('driver.heat', edges('heat', LAYOUT.lineY, 84)), from('driver.heat', edges('heat', LAYOUT.iconY, 84))], [[864, 986], [918, 1001]]);
     assert.deepStrictEqual([from('driver.cool', edges('cool', LAYOUT.lineY, 84)), from('driver.cool', edges('cool', LAYOUT.iconY, 84))], [[271, 393], [256, 339]]);
@@ -1170,12 +1181,12 @@ function test() {
     // fresh <-> recirc, out of automatic to fresh; white icon and white line when on
     assert.strictEqual(spot(LAYOUT, 'driver.recirc', 'left'), 120);
     assert.strictEqual(spot(LAYOUT, 'driver.recirc', 'right'), 2658);
-    assert.deepStrictEqual([widthOf(LAYOUT, 'driver.recirc'), widthOf(LAYOUT, 'driver.heat')], [102, 120]);
+    assert.deepStrictEqual([widthOf(LAYOUT, 'driver.recirc'), widthOf(LAYOUT, 'driver.heat')], [102, 123]);
     assert.deepStrictEqual(BUTTON_KEYS.map((k) => widthOf(LAYOUT_BMW, k)), [120, 102, 150, 150, 150, 150]);
     assert.deepStrictEqual([seats.recircNext(0), seats.recircNext(1), seats.recircNext(2)], [2, 0, 0]);
     // the icon's height, both layouts: rows 12-95 of the bar, as the HMI's own
     [LAYOUT, LAYOUT_BMW].forEach((L) => {
-        const w = widthOf(L, 'driver.heat'), px = Buffer.alloc(w * L.h * 4), a = (y) => px[(y * w + (L.seat ? 96 : 84)) * 4 + 3];
+        const w = widthOf(L, 'driver.heat'), px = Buffer.alloc(w * L.h * 4), a = (y) => px[(y * w + L.seat.heat.icon) * 4 + 3];
         drawButton(px, L, 'heat', { w: 84, h: 84, data: Buffer.alloc(84 * 84 * 4, 255) }, 0, false, 3, w);
         assert.deepStrictEqual([a(11), a(12) > 0, a(95) > 0, a(96)], [0, true, true, 0]);
     });

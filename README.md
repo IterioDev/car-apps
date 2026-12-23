@@ -95,8 +95,9 @@ That link is gone: remove that source, then add `IterioDev/car-apps` as above. I
 > lights, TRACK, *Start in M SPORT* (0.3.3), other flash colours, the app's picker and settings pages, and 0.3.7's
 > fixes (seat heating in the AUTO program, ventilation shown only once seen, M setups ending with the car switched
 > off, no shift lights on M cars), 0.3.8 (the HMI's own shortcut icons), 0.3.9 (the strip 15 s after a start, a
-> solid phone icon), 0.4.0 (the right-hand drive setting) and 0.9.0's seat icon spots for cars that are not M cars
-> (taken from the HMI's own files).
+> solid phone icon), 0.4.0 (the right-hand drive setting) and 0.9.1 (the longer level line on
+> M cars, the switch for the recirculation button). 0.9.0's seat icon spots for cars that are not M cars: confirmed by
+> a user on an i4 M50.
 
 An iDrive 8.5-style strip drawn over the climate bar, there from 15 s after the head unit starts (or wakes) with the HMI up, so
 not over the black start screen or the M start animation, and from then on always (also over the reversing camera):
@@ -112,6 +113,8 @@ not over the black start screen or the M start animation, and from then on alway
   While a side's climate runs the AUTO program the buttons follow its automatic seat heating / ventilation instead
   (four levels, Low to Very high, set the way the HMI sets them).
 - **Steering wheel heating** at the bar's far left, one tap on / off.
+- **Air recirculation** next to it, on cars that report it: a tap switches between fresh air and recirculation. Switch
+  *Air recirculation* off on the app's Climate page to hide the button (tool 0.9.1, app 1.8.0).
 - **Right-hand drive:** set *Steering wheel* to *Right* on the app's Climate page (default *Left*): the driver's
   seat buttons move to the right-hand spots, the passenger's to the left, and the wheel button to the bar's far right.
 - **BMW or BMW M** (tool 0.9.0, app 1.7.0): the HMI draws its seat icons in slightly different spots on M cars. Set

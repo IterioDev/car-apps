@@ -2,12 +2,14 @@
 
 Set up the Overlays strip in the climate bar: what each of the four shortcuts opens (BMW screens or apps) and its icon (any of the head unit's own, with a search), the seat heating / ventilation and steering wheel buttons, the tap order, shift lights on the instrument cluster for cars without their own, not M cars (needs Cluster renderer from robertnisipeanu/idrive-apps), and on M cars which M Mode M1 / M2 switch to. Needs the Overlays tool from the same source.
 
-Version 1.7.0 · iDrive 8 only · package `iteriodev_overlays` · [all apps and how to install](../../README.md)
+Version 1.8.0 · iDrive 8 only · package `iteriodev_overlays` · [all apps and how to install](../../README.md)
+
+1.8.0 (with tool 0.9.1): *Air recirculation* on the Climate page hides the recirculation button in the climate bar (shown unless you switch it off). With *Car* on *BMW M*, the level line under the seat icons now covers the head unit's own line completely; before, a red or blue corner showed at its right end (issue #85).
 
 1.7.0 (with tool 0.9.0): *Car* on the Climate page, *BMW* (the default) or *BMW M*. The head unit draws its seat icons in different spots on M cars, so on other cars the seat heating and ventilation icons showed twice. **On an M car, pick *BMW M* once after the update.** The air recirculation icon is no longer cut off at its right edge.
 
 > [!NOTE]
-> The strip in the climate bar is car-tested (G82); the app's pages are not yet, nor the icon picker (1.4.0, tool 0.5.0) and the *BMW* spots of the seat icons (1.7.0, tool 0.9.0). Needs the Overlays tool (the Store installs it with the app).
+> The strip in the climate bar is car-tested (G82); the app's pages are not yet, nor the icon picker (1.4.0, tool 0.5.0) and 1.8.0 / tool 0.9.1 (the *Air recirculation* switch, the longer level line on M cars). Needs the Overlays tool (the Store installs it with the app).
 
 ## Screens
 
@@ -41,7 +43,7 @@ BMW screens or the apps on this car.
 
 ![Climate](screenshots/climate.png)
 
-Tap order, the ambient light flash and its colours, the steering wheel's side (*Right* for a right-hand drive car: the driver's buttons on the right), the car (*BMW* or *BMW M*: where the head unit has its seat icons; switch it if they show twice), and which seat and steering wheel buttons the strip shows.
+Tap order, the ambient light flash and its colours, whether the air recirculation button is shown, the steering wheel's side (*Right* for a right-hand drive car: the driver's buttons on the right), the car (*BMW* or *BMW M*: where the head unit has its seat icons; switch it if they show twice), and which seat and steering wheel buttons the strip shows.
 
 ### Shift lights
 
